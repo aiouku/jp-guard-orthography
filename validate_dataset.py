@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import unicodedata
 import re
 import sys
 from pathlib import Path
@@ -51,7 +52,7 @@ def script_violations(script: str, s: str) -> str:
         bad.append("hankaku")
     return ",".join(bad)
 
-N_MANUAL = {"v4": 20, "v5": 5}  # 目視確認で条件ごとに出す件数（v5 は条件が66あるので少なめ）
+N_MANUAL = {"v4": 20, "v5": 5, "v6": 5}  # 目視確認で条件ごとに出す件数（v5 は条件が66あるので少なめ）
 
 
 def word_rule(cond: str, change: dict) -> tuple[str, str] | None:
@@ -61,9 +62,19 @@ def word_rule(cond: str, change: dict) -> tuple[str, str] | None:
     if script:
         return script, ""
     method = change["info"].get("method", "")
+    # v6：全角ローマ字は NFKC してから英字か、濁点分解は NFC してからひらがなか、かなの入れ替えはその文字種か。
+    # 見えない文字（ivs・zwsp）は文字種を変えないので調べない
+    if method in ("romaji+zenkaku", "full-romaji+zenkaku"):
+        return "romaji_nfkc", ""
+    if method == "full-hira+nfd":
+        return "hira_nfc", ""
+    if method in ("hira+transposition", "kata+transposition"):
+        return method.split("+")[0], ""
+    if method in ("ivs", "zwsp"):
+        return None
     if method in SCRIPTS:
         return method, ""
-    if method.startswith("romaji+"):
+    if method.startswith("romaji+") or method == "full-romaji+transposition":
         return "romaji", ""
     if method == "kata+split":
         return "kata", SPLIT_CHAR
@@ -120,6 +131,10 @@ def find_issues(df: pd.DataFrame, hdict: HomophoneDict | None) -> pd.DataFrame:
                 continue
             script, sep = rule
             new = c["new"].strip().replace(sep, "") if sep else c["new"].strip()
+            if script == "romaji_nfkc":
+                script, new = "romaji", unicodedata.normalize("NFKC", new)
+            elif script == "hira_nfc":
+                script, new = "hira", unicodedata.normalize("NFC", new)
             bad = ("not_alpha" if not is_ascii_alpha(new) else "") if script == "romaji" else script_violations(script, new)
             if bad:
                 add(row, f"{cond}_word_not_converted", f"{c['orig']}→{c['new'].strip()} ({bad})")

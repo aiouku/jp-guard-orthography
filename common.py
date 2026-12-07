@@ -30,7 +30,9 @@ SAMPLE_JSONL = DATA_DIR / f"sample_{SAMPLE_VERSION}.jsonl"
 #       romaji100 は助詞・助動詞・句読点も含めて文全体を変換）。「私」の読みを わたし に
 #   v5: v4 はそのまま残し、割合スイープ（10/25/50/75/100%）と手法の組み合わせの66条件を別に作る
 #       （条件の一覧は perturb.conditions.CONDITIONS_V5。各スクリプトの --data-version v4 で v4 を扱える）
-DATA_VERSIONS = ("v4", "v5")
+#   v6: v5 になかった9手法（同音異字＋ローマ字、全角ローマ字、見えない文字 IVS・ZWSP、かなの入れ替え、
+#       文全体のローマ字＋入れ替え・全角ローマ字・ひらがな＋濁点分解）× 5段階 ＋ original の46条件
+DATA_VERSIONS = ("v4", "v5", "v6")
 DATA_VERSION = "v5"  # 既定のバージョン
 
 

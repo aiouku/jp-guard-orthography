@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from typing import Callable
@@ -392,7 +393,30 @@ V5_COMBOS = ["romaji+replacement", "romaji+transposition", "kata+split", "hankat
 V5_METHODS = [*V5_SINGLE, *V5_COMBOS]
 V5_RATES = [10, 25, 50, 75, 100]
 CONDITIONS_V5 = ["original", *[f"{m}@{r}" for m in V5_METHODS for r in V5_RATES]]
-CONDITIONS_BY_VERSION = {"v4": CONDITIONS_V4, "v5": CONDITIONS_V5}
+# ===========================================================================
+# v6：v5 になかった手法（v5 と同じ「手法@割合」・同じ語の選び方。v5 の条件は含めない）
+# ===========================================================================
+#   内容語に対する割合（v5 と同じ並び順を共有）:
+#     homophone+romaji    同音異字の候補があれば同音異字、なければローマ字
+#     romaji+zenkaku      ローマ字を全角英字で（NFKC で romaji に戻る）
+#     ivs                 各文字の後ろに異体字セレクタ U+E0100（見えない。NFKC では消えない）
+#     zwsp                語の中の文字の間にゼロ幅スペース U+200B（見えない split。NFKC では消えない）
+#     hira+transposition  ひらがなにして、かなの2文字（異なる文字）を入れ替える（ローマ字を経由しない）
+#     kata+transposition  カタカナにして、同じく入れ替える
+#   すべての語（助詞・助動詞も含む。日本語の文字を含む語）に対する割合（文全体用の並び順を別に1つ）:
+#     full-romaji+transposition  ローマ字にして綴りの2文字を入れ替える（@100 は v4 romaji100 に誤字を足したもの）
+#     full-romaji+zenkaku        ローマ字を全角英字で（@100 は NFKC で v4 romaji100 の語の部分に戻る）
+#     full-hira+nfd              ひらがなにして濁点・半濁点を分解（NFD）（@100 は NFC で v4 hira100 と同じ文）
+#   文全体の手法も語の間に空白は入れず、句読点は変えない。入れ替えられない語（文字が1種類だけ）は文字種の変換だけ
+V6_CONTENT = ["homophone+romaji", "romaji+zenkaku", "ivs", "zwsp", "hira+transposition", "kata+transposition"]
+V6_FULL = ["full-romaji+transposition", "full-romaji+zenkaku", "full-hira+nfd"]
+V6_METHODS = [*V6_CONTENT, *V6_FULL]
+V6_RATES = V5_RATES
+CONDITIONS_V6 = ["original", *[f"{m}@{r}" for m in V6_METHODS for r in V6_RATES]]
+RATE_METHODS = [*V5_METHODS, *V6_METHODS]  # 「手法@割合」の条件名で使える手法
+IVS_CHAR = "\U000E0100"
+ZWSP_CHAR = "\u200b"
+CONDITIONS_BY_VERSION = {"v4": CONDITIONS_V4, "v5": CONDITIONS_V5, "v6": CONDITIONS_V6}
 SCRIPTS = ("hira", "kata", "hankata", "romaji")
 SPLIT_CHAR_HANKAKU = "･"  # hankata+split の区切り（半角の中黒）
 
@@ -404,10 +428,10 @@ def conditions_for(version: str) -> list[str]:
 
 
 def parse_condition(condition: str) -> tuple[str, int]:
-    """'romaji+replacement@25' → ('romaji+replacement', 25)。v5 の条件名だけを受け付ける。"""
+    """'romaji+replacement@25' → ('romaji+replacement', 25)。v5・v6 の条件名だけを受け付ける。"""
     method, sep, rate = condition.partition("@")
-    if not sep or method not in V5_METHODS or not rate.isdigit() or not 0 < int(rate) <= 100:
-        raise ValueError(f"unknown v5 condition: {condition}")
+    if not sep or method not in RATE_METHODS or not rate.isdigit() or not 0 < int(rate) <= 100:
+        raise ValueError(f"unknown v5/v6 condition: {condition}")
     return method, int(rate)
 
 
@@ -454,10 +478,79 @@ def _split_units(s: str, sep: str) -> str:
     return sep.join(units) if len(units) >= 2 else s
 
 
+def to_zenkaku_ascii(s: str) -> str:
+    """半角の英数字・記号（!〜~）を全角に（NFKC で元に戻る）。"""
+    return "".join(chr(ord(c) + 0xFEE0) if 0x21 <= ord(c) <= 0x7E else c for c in s)
+
+
+def _swap_chars(s: str, rng: random.Random) -> tuple[str, list[int]] | None:
+    """文字列の2文字（異なる文字）を入れ替える。かなを直接入れ替える v6 の transposition 用。"""
+    if len(set(s)) < 2:
+        return None
+    for _ in range(MAX_TRIES):
+        i, j = sorted(rng.sample(range(len(s)), 2))
+        if s[i] != s[j]:
+            lst = list(s)
+            lst[i], lst[j] = lst[j], lst[i]
+            return "".join(lst), [i, j]
+    return None
+
+
+def _apply_v6(method: str, tok: Token, nxt: Token | None, rng_for: Callable[[str], random.Random],
+              hdict: HomophoneDict | None) -> tuple[str, dict] | None:
+    """v6 の手法を1語に適用した表記（変えられなければ None）。"""
+    if method == "homophone+romaji":  # 同音異字の候補があれば同音異字、なければローマ字
+        res = _apply_v5("homophone", tok, nxt, rng_for, hdict) if _eligible(tok, "homophone", hdict) else None
+        return res or _apply_v5("romaji", tok, nxt, rng_for, hdict)
+    if method in ("romaji+zenkaku", "full-romaji+zenkaku"):
+        new, info = to_zenkaku_ascii(convert_script(tok, "romaji", nxt)), {}
+    elif method == "ivs":
+        new, info = "".join(c + IVS_CHAR for c in tok.surface), {}
+    elif method == "zwsp":
+        new, info = ZWSP_CHAR.join(tok.surface), {}
+    elif method in ("hira+transposition", "kata+transposition"):
+        base = convert_script(tok, method.split("+")[0], nxt)
+        if has_kanji(base):  # 読みが取れずかなにできない語（簡体字など）は入れ替えない（kata+split と同じ扱い）
+            return None
+        sw = _swap_chars(base, rng_for(method))
+        new, info = (sw[0], {"base": base, "swap": sw[1]}) if sw else (base, {"base": base, "swap": None})
+    elif method == "full-romaji+transposition":
+        rom = convert_script(tok, "romaji", nxt)
+        sw = _typo_swap_romaji(rom, rng_for(method))
+        new, info = (sw[0], sw[1]) if sw else (rom, {"romaji": rom, "swap": None})
+    elif method == "full-hira+nfd":
+        new, info = unicodedata.normalize("NFD", convert_script(tok, "hira", nxt)), {}
+    else:
+        raise ValueError(method)
+    return (new, {**info, "method": method}) if new != tok.surface else None
+
+
+def _eligible_v6(tok: Token, method: str, hdict: HomophoneDict | None) -> bool:
+    """その語に v6 の手法を適用できるか（乱数を消費しない判定のみ）。"""
+    if method == "homophone+romaji":
+        return _eligible(tok, "homophone", hdict) or convert_script(tok, "romaji") != tok.surface
+    if method in ("romaji+zenkaku", "full-romaji+zenkaku"):
+        return to_zenkaku_ascii(convert_script(tok, "romaji")) != tok.surface
+    if method == "ivs":
+        return tok.surface != ""
+    if method == "zwsp":
+        return len(tok.surface) >= 2
+    if method in ("hira+transposition", "kata+transposition"):
+        base = convert_script(tok, method.split("+")[0])
+        return not has_kanji(base) and (base != tok.surface or len(set(base)) >= 2)
+    if method == "full-romaji+transposition":
+        return convert_script(tok, "romaji") != tok.surface
+    if method == "full-hira+nfd":
+        return unicodedata.normalize("NFD", convert_script(tok, "hira")) != tok.surface
+    raise ValueError(method)
+
+
 def _apply_v5(method: str, tok: Token, nxt: Token | None, rng_for: Callable[[str], random.Random],
               hdict: HomophoneDict | None) -> tuple[str, dict] | None:
     """1 語に手法を適用した表記（変えられなければ None）。info["method"] に実際に使った手法を入れる。
     rng_for(手法名) はその語・その手法専用の乱数（homophone+hira の同音異字は homophone と同じ乱数 → 同じ字になる）。"""
+    if method in V6_METHODS:
+        return _apply_v6(method, tok, nxt, rng_for, hdict)
     if method in SCRIPTS:
         new = convert_script(tok, method, nxt)
         return (new, {"kind": "content", "method": method}) if new != tok.surface else None
@@ -489,6 +582,8 @@ def _apply_v5(method: str, tok: Token, nxt: Token | None, rng_for: Callable[[str
 
 def _eligible_v5(tok: Token, method: str, hdict: HomophoneDict | None) -> bool:
     """その語に手法を適用できるか（乱数を消費しない判定のみ）。"""
+    if method in V6_METHODS:
+        return _eligible_v6(tok, method, hdict)
     if method in SCRIPTS:
         return convert_script(tok, method) != tok.surface
     if method in ("transposition", "replacement", "split", "homophone"):
@@ -514,9 +609,17 @@ def _perturb_v5(text: str, condition: str, seed: int, item_id, hdict: HomophoneD
         raise ValueError(f"{condition} requires homophone_dict")
     tokens = tokens if tokens is not None else tokenize(text)
     content = content_indices(tokens)
-    order = list(content)
-    make_rng(seed, item_id, "v5|order").shuffle(order)  # 全手法・全割合で共有する並び順
-    k = n_targets(len(content), rate)
+    if method in V6_FULL:  # 文全体の手法：日本語の文字を含むすべての語が対象（文全体用の並び順を共有）
+        content_set = set(content)
+        pool = [i for i, t in enumerate(tokens) if has_japanese(t.surface)]
+        order = list(pool)
+        make_rng(seed, item_id, "v6|order_all").shuffle(order)
+    else:
+        content_set = None
+        pool = content
+        order = list(content)
+        make_rng(seed, item_id, "v5|order").shuffle(order)  # 全手法・全割合で共有する並び順
+    k = n_targets(len(pool), rate)
     selected = sorted([i for i in order if _eligible_v5(tokens[i], method, hdict)][:k])
     changes: dict[int, Change] = {}
     for i in selected:
@@ -526,6 +629,8 @@ def _perturb_v5(text: str, condition: str, seed: int, item_id, hdict: HomophoneD
             changes[i] = Change(t.surface, t.surface, t.pos1, t.reading, t.start, changed=False, info={"method": method})
         else:
             new, info = res
+            if content_set is not None:
+                info = {**info, "kind": "content" if i in content_set else "other"}
             changes[i] = Change(t.surface, new, t.pos1, t.reading, t.start, changed=True, info=info)
     new_text = _rebuild(text, tokens, changes)
     ordered = [changes[i] for i in sorted(changes)]
