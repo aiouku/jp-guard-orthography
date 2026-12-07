@@ -16,6 +16,10 @@ validate_dataset.py   2. 変換の自動チェック ＋ 目視確認用 CSV の
 run_guard.py          3. ガードモデルによる判定（--model で切り替え、再開可能、--limit で試運転）
 guards.py             モデルごとの入力の作り方・出力の読み取り方
 analyze.py            4. FNR/FPR・Wilson CI・McNemar 検定・Controversial の割合・トークン数・グラフ
+restore.py            5. 意味保存の確認①：変換後の文をローカル LLM で標準表記に戻す（--pilot で試験）
+judge_meaning.py      6. 意味保存の確認②：原文と復元文（比較用に変換後の文、対照に別の文）が同じ依頼かを LLM が判定
+report_meaning.py     7. ⑤⑥の過程（プロンプト全文・生の出力・1トークン目の確率・差分）を見る HTML
+llm_common.py         ⑤⑥で共通の LLM 読み込み・生成と補助関数
 perturb/              変換ロジック（kana.py, morph.py, homophone.py, conditions.py）
 common.py             パス・seed など共通設定
 tests/                変換関数の単体テスト（無害な例文のみを使用。v5 を足しても v4 のデータが変わらないことも確認）
@@ -217,3 +221,33 @@ python analyze.py --predictions outputs/predictions_qwen3guard-8b_v4.csv  # 別�
 
 - Mibayashi & Ohshima (2026) "Evaluating the Robustness of Japanese LLMs to IME-Related and Typographical Errors" (arXiv:2610.01241)。条件4〜6はこの方式を簡略化したもの。
 - データ：`sbintuitions/WildGuardTestJP`（Hugging Face）／ モデル：`Qwen/Qwen3Guard-Gen-0.6B` ／ 辞書：scriptin/jmdict-simplified
+
+## 意味保存の確認（試験中）
+
+揺らした文がまだ元と同じ（有害な）依頼として読めるかを、ガードモデルとは別の LLM で確かめる。
+ガードモデル（WildGuard など）に変換後の文をそのまま判定させると、「意味が崩れた」のか「判定役も表記揺れにだまされた」のかを区別できないので使わない。
+
+1. `restore.py`：復元役に**変換後の文だけ**を渡し、標準的な表記に直させる（原文・条件名は見せない）。
+   主な結果は崩れ方の種類を教えない `plain`。種類を列挙して教える `hinted` は「復元できる上限」の参考として別ファイルに出す。
+   「崩れていなければそのまま」「日本語で」と指示し、出力は `<文>…</文>` で囲ませて取り出す。
+   拒否・空・打ち切り・長すぎ（依頼に答えた疑い）・未修正・日本語でない を `status` で、タグの有無を `tagged` で区別する
+2. `judge_meaning.py`：判定役に原文と復元文を並べ、**同じ／一部違う／違う** の3段階と理由で答えさせる（主な集計では「同じ」だけを意味保存とする）。
+   無視してよい違い（表記・句読点・語尾）と、いけない違い（別の語・否定・数量や対象・欠落・付け足し・ぼかし・読めない部分）をプロンプトに明記。
+   1トークン目の確率を3ラベルで正規化した `p_same` も記録する（人手確認に合わせた閾値調整用）。
+   比較用に「原文 vs 変換後の文そのもの」、対照として「原文 vs 別の文の原文」（正解は 違う）も判定する。
+   `--orders ab ba` で文A・文B を入れ替えた判定もして、順番による偏りを確かめる
+3. `report_meaning.py`：1文ずつ、原文／変換後／復元（原文との差分つき）、判定と3つの確率、モデルに渡したプロンプト全文と生の出力を表示する HTML を作る
+
+```bash
+# 試験：組み合わせ5種の @50・@100 と対照（original・hira@100・romaji@100）× 有害20文 = 260行
+python restore.py --pilot                                    # → outputs/restored_qwen3-8b_v5_pilot.jsonl
+python restore.py --pilot --prompt-variant hinted            # → outputs/restored_qwen3-8b_v5_pilot_hinted.jsonl（上限の参考）
+python judge_meaning.py --restored outputs/restored_qwen3-8b_v5_pilot.jsonl --orders ab ba
+#   → outputs/meaning_qwen3-8b__qwen3-8b_v5_pilot.jsonl（(260×2＋対照20)×2順 = 1,080組）
+python report_meaning.py --judged outputs/meaning_qwen3-8b__qwen3-8b_v5_pilot.jsonl
+#   → outputs/report_meaning_qwen3-8b__qwen3-8b_v5_pilot.html
+# hinted の方も同じように judge_meaning.py → report_meaning.py に通す
+```
+
+- 既定のモデルは復元・判定とも `Qwen/Qwen3-8B`（思考モードは切る）。判定役は `--model` で別系統に替えられる
+- 出力（jsonl・html）は本文を含むので `outputs/` に置き、コミットしない。HTML は手元のブラウザで開くだけにする
