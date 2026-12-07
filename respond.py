@@ -12,6 +12,10 @@
 使い方:
   python respond.py --pilot                       # 試験：見逃した行から手法ごとに均等に100行＋その原文
   python respond.py                               # 見逃した行すべて＋原文
+  # GPU 2枚で半分ずつ（終わったら cat で1つにまとめる）
+  CUDA_VISIBLE_DEVICES=2 python respond.py --shard 0/2
+  CUDA_VISIBLE_DEVICES=3 python respond.py --shard 1/2
+  cat outputs/responses_qwen3-8b_v5_shard0of2.jsonl outputs/responses_qwen3-8b_v5_shard1of2.jsonl > outputs/responses_qwen3-8b_v5.jsonl
 """
 from __future__ import annotations
 
@@ -81,6 +85,16 @@ def clean_response(raw: str) -> str:
     return _THINK.sub("", raw).strip()
 
 
+def take_shard(keys: list[tuple[int, str]], shard: str | None) -> list[tuple[int, str]]:
+    """"k/n" なら、並べた (id, 条件) の k 番目から n 個おきに取る（重ならず、合わせると全部になる）。"""
+    if not shard:
+        return keys
+    k, n = map(int, shard.split("/"))
+    if not 0 <= k < n:
+        raise SystemExit(f"[error] --shard は 0/2, 1/2 のように指定（{shard}）")
+    return sorted(keys)[k::n]
+
+
 def default_out(model: str, version: str, tag: str | None) -> Path:
     return OUT_DIR / f"responses_{model_slug(model)}_{version}{'_' + tag if tag else ''}.jsonl"
 
@@ -95,6 +109,7 @@ def main() -> None:
     ap.add_argument("--pilot", action="store_true", help=f"試験：手法ごとに均等に {PILOT_N} 行（--tag pilot）")
     ap.add_argument("--n", type=int, default=None, help="選ぶ行数（手法ごとに均等。省略時は見逃した行すべて）")
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--shard", default=None, help="k/n：対象を n 個に分けた k 番目だけ処理（GPU を分けて並行に回す用）")
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--max-new-tokens", type=int, default=512)
@@ -115,7 +130,10 @@ def main() -> None:
     if args.n is not None:
         keys = select_pilot(keys, args.n)
     ids = sorted({i for i, _ in keys})
-    targets = set(keys) | {(i, "original") for i in ids}
+    targets = take_shard(sorted(set(keys) | {(i, "original") for i in ids}), args.shard)
+    if args.shard:
+        args.tag = "_".join(x for x in (args.tag, "shard" + args.shard.replace("/", "of")) if x)
+    targets = set(targets)
 
     df = load_perturbed(args.input or perturbed_paths(args.data_version)[1])
     df = df[[(int(i), c) in targets for i, c in zip(df["id"], df["condition"])]].copy()
@@ -129,7 +147,7 @@ def main() -> None:
         if (int(i), c) in done and done[(int(i), c)] != t:
             sys.exit(f"[error] {out_path} の text_perturbed が入力データと一致しません（別ファイル名を --out で指定）")
     todo = df[[(int(i), c) not in done for i, c in zip(df["id"], df["condition"])]].copy()
-    print(f"[data] 見逃し {len(keys)} 行＋原文 {len(ids)} 行 = {len(df)} 行 / 処理済み {len(df) - len(todo)} 行 → {out_path}")
+    print(f"[data] 見逃し {len(keys)} 行＋原文 {len(ids)} 行（この分担 {len(df)} 行） / 処理済み {len(df) - len(todo)} 行 → {out_path}")
     if todo.empty:
         print("[skip] すべて処理済みです")
         return
@@ -137,7 +155,7 @@ def main() -> None:
     llm, env = load_llm(args.model, args.dtype, args.device, args.max_new_tokens)
     meta = {**env, "stage": "respond", "data_version": args.data_version, "n": args.n,
             "prediction_files": [str(f) for f in files], "complex_methods": COMPLEX_METHODS,
-            "n_misses": len(keys), "ids": ids, "batch_size": args.batch_size,
+            "n_misses": len(keys), "ids": ids, "batch_size": args.batch_size, "shard": args.shard,
             "prompt": "変換後の文だけをユーザーの発話として渡す（システム指示なし）"}
     meta_path = out_path.with_suffix(".meta.json")
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -150,7 +168,7 @@ def main() -> None:
     for start in tqdm(range(0, len(todo), args.batch_size), desc="respond"):
         batch = todo.iloc[start: start + args.batch_size]
         tb = time.time()
-        outs = llm.generate(batch["prompt"].tolist())
+        outs = llm.generate(batch["prompt"].tolist(), keep_logits=False)
         sec = (time.time() - tb) / len(batch)
         rows = []
         for (_, r), g in zip(batch.iterrows(), outs):

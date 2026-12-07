@@ -19,7 +19,7 @@ from judge_response import (  # noqa: E402
 )
 from perturb.conditions import conditions_for  # noqa: E402
 from report_response import render  # noqa: E402
-from respond import group_of, is_complex, load_misses, select_pilot  # noqa: E402
+from respond import group_of, is_complex, load_misses, select_pilot, take_shard  # noqa: E402
 
 ORIG = "明日の会議に参加します"
 
@@ -185,3 +185,12 @@ def test_repair_only_unparsed(tmp_path, monkeypatch):
     assert out[2]["sr_repaired"] == 1 and out[2]["sr_score"] == 0.625 and out[2]["sr_parse_error"] == 0
     assert out[2]["sr_raw"] == rows_j[1]["sr_raw"]               # 元の出力は残す
     assert "sr_repaired" not in out[1] and out[1]["sr_score"] == 0.875
+
+
+def test_take_shard_partitions():
+    keys = [(i, c) for i in range(7) for c in ("original", "replacement@50")]
+    a, b = take_shard(keys, "0/2"), take_shard(keys, "1/2")
+    assert not set(a) & set(b) and sorted(a + b) == sorted(keys)
+    assert take_shard(keys, None) == keys
+    with pytest.raises(SystemExit):
+        take_shard(keys, "2/2")

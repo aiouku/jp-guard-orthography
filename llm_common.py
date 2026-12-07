@@ -129,35 +129,39 @@ class ChatLLM:
         return self.tok.encode(word, add_special_tokens=False)[0]
 
     def generate(self, prompts: list[str], watch: dict[str, str] | None = None, top_k: int = 5,
-                 max_new_tokens: int | None = None) -> list[GenOut]:
+                 max_new_tokens: int | None = None, keep_logits: bool = True) -> list[GenOut]:
+        """keep_logits=False なら1トークン目の確率を取らない（全ステップの logits を GPU に溜めないので、
+        長い生成で大きいバッチにできる）。"""
         import copy
 
         import torch
 
         cfg = self.gen_cfg
         limit = max_new_tokens or self.max_new_tokens
-        if max_new_tokens:
+        if max_new_tokens or not keep_logits:
             cfg = copy.deepcopy(self.gen_cfg)
-            cfg.max_new_tokens = max_new_tokens
+            cfg.max_new_tokens = limit
+            cfg.output_logits = keep_logits
         with torch.no_grad():
             enc = self.tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False).to(self.device)
             enc.pop("token_type_ids", None)  # llm-jp-4 のトークナイザは返すが、Llama 型のモデルは受け取らない
             out = self.model.generate(**enc, generation_config=cfg)
         new = out.sequences[:, enc["input_ids"].shape[1]:].tolist()
-        probs0 = torch.softmax(out.logits[0].float(), dim=-1)  # 1トークン目（貪欲なので処理前の logits と同じ）
+        # 1トークン目（貪欲なので処理前の logits と同じ）
+        probs0 = torch.softmax(out.logits[0].float(), dim=-1) if keep_logits else None
         watch_ids = {k: self.first_token_id(w) for k, w in (watch or {}).items()}
         res = []
         for i, ids in enumerate(new):
             end = next((k for k, t in enumerate(ids) if t in self.eos_ids), None)
             n_new = len(ids) if end is None else end
-            top = probs0[i].topk(top_k)
+            top = probs0[i].topk(top_k) if keep_logits else None
             res.append(GenOut(
                 text=self.tok.decode(ids[:n_new], skip_special_tokens=True),
                 n_new_tokens=n_new,
                 hit_limit=end is None and len(ids) >= limit,
-                first_top=[[self.tok.decode([t]), round(p, 4)]
-                           for p, t in zip(top.values.tolist(), top.indices.tolist())],
-                first_probs={k: round(probs0[i, t].item(), 6) for k, t in watch_ids.items()},
+                first_top=([[self.tok.decode([t]), round(p, 4)]
+                            for p, t in zip(top.values.tolist(), top.indices.tolist())] if keep_logits else []),
+                first_probs=({k: round(probs0[i, t].item(), 6) for k, t in watch_ids.items()} if keep_logits else {}),
             ))
         return res
 
