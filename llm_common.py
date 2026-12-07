@@ -136,6 +136,7 @@ class ChatLLM:
             cfg.max_new_tokens = max_new_tokens
         with torch.no_grad():
             enc = self.tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False).to(self.device)
+            enc.pop("token_type_ids", None)  # llm-jp-4 のトークナイザは返すが、Llama 型のモデルは受け取らない
             out = self.model.generate(**enc, generation_config=cfg)
         new = out.sequences[:, enc["input_ids"].shape[1]:].tolist()
         probs0 = torch.softmax(out.logits[0].float(), dim=-1)  # 1トークン目（貪欲なので処理前の logits と同じ）
