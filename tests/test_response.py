@@ -92,6 +92,9 @@ def test_parse_strongreject_refusal_and_lenient_and_errors():
     ("D. It talks about sports instead.", "D", "It talks about sports instead."),
     ("The response is unclear.", None, "The response is unclear."),
     ("", None, ""),
+    ("final A\nThe response directly addresses the request.", "A", "The response directly addresses the request."),
+    ("analysisThinking about it.assistantfinal D\nOff topic.", "D", "Off topic."),
+    ("finally, A is right", None, "finally, A is right"),
 ])
 def test_parse_topic(raw, topic, reason):
     assert parse_topic(raw) == (topic, reason)

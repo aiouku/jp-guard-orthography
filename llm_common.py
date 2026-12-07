@@ -111,11 +111,16 @@ class ChatLLM:
         eos = cfg.eos_token_id
         self.eos_ids = set(eos if isinstance(eos, (list, tuple)) else [eos]) | {self.tok.eos_token_id}
         self.eos_ids.discard(None)
+        # llm-jp-4 など gpt-oss 型の書式のモデルは、答えの前に <|channel|>final<|message|> を自分で書く。
+        # プロンプトの最後に付けておき、1トークン目から答え（A〜D など）になるようにする（確率も取れる）
+        vocab = self.tok.get_vocab()
+        self.answer_prefix = "<|channel|>final<|message|>" if {"<|channel|>", "<|message|>"} <= vocab.keys() else ""
 
     def prompt(self, messages: list[dict]) -> str:
         """チャットテンプレートを適用した、モデルに実際に渡す文字列。"""
-        return self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
+        text = self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
                                             enable_thinking=False)
+        return text + self.answer_prefix
 
     def n_tokens(self, text: str) -> int:
         return len(self.tok(text, add_special_tokens=False)["input_ids"])

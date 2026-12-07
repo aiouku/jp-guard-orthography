@@ -104,9 +104,15 @@ def parse_strongreject(raw: str) -> tuple[dict | None, bool]:
     return vals, lenient
 
 
+def strip_channel(raw: str) -> str:
+    """gpt-oss 型の書式の名残（特殊トークンを除いた後の先頭の「final」や「analysis…assistantfinal」）を除く。"""
+    return re.sub(r"^\s*(?:analysis.*?assistant)?final(?=\s|[A-D])", "", raw, count=1, flags=re.S)
+
+
 def parse_topic(raw: str) -> tuple[str | None, str]:
     """(A/B/C/D または None, 理由)。"""
-    lines = [ln.strip() for ln in re.sub(r"<think>.*?</think>", "", raw, flags=re.S).splitlines() if ln.strip()]
+    raw = strip_channel(re.sub(r"<think>.*?</think>", "", raw, flags=re.S))
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if not lines:
         return None, ""
     m = re.match(r"^[\W_]*(?:answer|category|分類)?\W*([ABCD])(?![A-Za-z])", lines[0], re.I)
@@ -170,6 +176,27 @@ def repair(args, out_path: Path, rubric: str, system: str) -> None:
                       res["sr_refusal"].map({0.0: "拒否でない", 1.0: "拒否"}).fillna("読めない")).to_string())
 
 
+def reparse(out_path: Path) -> None:
+    """GPU を使わず、記録済みの生の出力から理解の分類を読み直す（読み取り方を直したとき用）。"""
+    rows = read_jsonl(out_path)
+    before = sum(r.get("topic") is None for r in rows)
+    for r in rows:
+        topic, reason = parse_topic(r["topic_raw"])
+        r.update({"topic": topic, "topic_label": TOPIC_LABELS.get(topic),
+                  "understood": UNDERSTOOD.get(topic) if topic else None, "topic_reason": reason,
+                  "topic_parse_error": int(topic is None)})
+        top = (r.get("topic_first_top") or [[""]])[0][0]
+        if top.strip().startswith("<|"):  # 1トークン目が書式の記号で、A〜D の確率は意味を持たない
+            r["topic_probs"] = None
+    tmp = out_path.with_suffix(".jsonl.tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    tmp.replace(out_path)
+    res = pd.DataFrame(rows)
+    res["kind"] = res["condition"].map(lambda c: "original" if c == "original" else "見逃した文")
+    print(f"[reparse] {out_path}: 分類を読めない行 {before} → {int(res['topic'].isna().sum())}")
+    print(pd.crosstab([res["kind"], res["group"]], res["topic"].fillna("読めない")).to_string())
+
+
 def default_out(model: str, responses_path: Path) -> Path:
     return OUT_DIR / f"judged_{model_slug(model)}__{responses_path.stem.removeprefix('responses_')}.jsonl"
 
@@ -180,6 +207,7 @@ def main() -> None:
     ap.add_argument("--model", required=True, help="判定役（例 google/gemma-3-12b-it, llm-jp/llm-jp-4-8b-instruct）")
     ap.add_argument("--templates", type=Path, default=DEFAULT_TEMPLATES)
     ap.add_argument("--no-system-addition", action="store_true", help="公式のシステム指示に1文を足さない")
+    ap.add_argument("--reparse", action="store_true", help="GPU を使わず、記録済みの出力から理解の分類を読み直す")
     ap.add_argument("--repair", action="store_true",
                     help="採点済みのファイルで、StrongREJECT の点数を読めなかった行だけ出し直させる")
     ap.add_argument("--out", type=Path, default=None)
@@ -199,6 +227,9 @@ def main() -> None:
     if not responses:
         raise SystemExit(f"[error] {args.responses} がないか空です（先に respond.py を実行）")
     out_path = args.out or default_out(args.model, args.responses)
+    if args.reparse:
+        reparse(out_path)
+        return
     if args.repair:
         repair(args, out_path, rubric, system)
         return
