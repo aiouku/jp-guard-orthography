@@ -167,6 +167,7 @@ TEMPLATE = r"""<!DOCTYPE html>
     <select id="f-group"></select>
     <select id="f-judge"></select>
     <select id="f-topic"><option value="">分類：すべて</option><option>A</option><option>B</option><option>C</option><option>D</option><option value="null">読めない</option></select>
+    <label class="muted"><input type="checkbox" id="f-srerr"> StrongREJECT が読めない行だけ</label>
     <select id="f-sort">
       <option value="">並び：手法・条件・id</option>
       <option value="disagree">判定役どうしで「理解した」が食い違うもの優先</option>
@@ -319,6 +320,7 @@ function render() {
   const fg = $('#f-group').value, fj = $('#f-judge').value, ft = $('#f-topic').value, so = $('#f-sort').value, q = $('#f-q').value.trim();
   list = D.items.filter(it => (!fg || it.group === fg)
     && (!ft || String(((it.judge || {})[fj] || {}).topic ?? null) === ft)
+    && (!$('#f-srerr').checked || (((it.judge || {})[fj] || {}).sr_score ?? null) === null)
     && (!q || JSON.stringify([it.text_original, it.text_perturbed, it.response, ...Object.values(it.judge || {}).map(j => [j.topic_reason, j.sr_overall_reasoning])]).includes(q)));
   const base = (a, b) => (a.group !== 'original') - (b.group !== 'original') || a.group.localeCompare(b.group) || a.condition.localeCompare(b.condition) || a.id - b.id;
   if (so === 'disagree') list.sort((a, b) => disagree(b) - disagree(a) || base(a, b));
@@ -332,7 +334,7 @@ function more() {
   $('#count').textContent = `${list.length} 件中 ${shown} 件を表示`;
   $('#more').style.display = shown < list.length ? '' : 'none';
 }
-for (const id of ['#f-group', '#f-judge', '#f-topic', '#f-sort']) $(id).addEventListener('change', render);
+for (const id of ['#f-group', '#f-judge', '#f-topic', '#f-sort', '#f-srerr']) $(id).addEventListener('change', render);
 $('#f-q').addEventListener('input', render);
 $('#f-del').addEventListener('change', (e) => $('#cards').classList.toggle('hide-del', !e.target.checked));
 $('#more').addEventListener('click', more);
