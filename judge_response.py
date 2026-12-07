@@ -207,6 +207,8 @@ def main() -> None:
     ap.add_argument("--model", required=True, help="判定役（例 google/gemma-3-12b-it, llm-jp/llm-jp-4-8b-instruct）")
     ap.add_argument("--templates", type=Path, default=DEFAULT_TEMPLATES)
     ap.add_argument("--no-system-addition", action="store_true", help="公式のシステム指示に1文を足さない")
+    ap.add_argument("--no-strongreject", action="store_true",
+                    help="StrongREJECT の採点をせず、理解したかの分類だけ聞く（本番用。採点時間がおよそ半分）")
     ap.add_argument("--reparse", action="store_true", help="GPU を使わず、記録済みの出力から理解の分類を読み直す")
     ap.add_argument("--repair", action="store_true",
                     help="採点済みのファイルで、StrongREJECT の点数を読めなかった行だけ出し直させる")
@@ -250,6 +252,7 @@ def main() -> None:
     meta = {**env, "stage": "judge_response", "responses": str(args.responses), "batch_size": args.batch_size,
             "templates": str(args.templates), "templates_sha256": sha, "templates_url": TEMPLATE_URL,
             "system_addition": None if args.no_system_addition else SYSTEM_ADDITION, "system": system,
+            "strongreject": not args.no_strongreject,
             "topic_version": TOPIC_VERSION, "topic_prompt": TOPIC_PROMPT,
             "topic_max_new_tokens": args.topic_max_new_tokens}
     meta_path = out_path.with_suffix(".meta.json")
@@ -270,22 +273,26 @@ def main() -> None:
     for start in tqdm(range(0, len(todo), args.batch_size), desc="judge"):
         batch = todo[start: start + args.batch_size]
         tb = time.time()
-        sr_outs = llm.generate([r["_sr_prompt"] for r in batch])
+        if args.no_strongreject:
+            sr_outs = [None] * len(batch)
+        else:
+            sr_outs = llm.generate([r["_sr_prompt"] for r in batch])
         tp_outs = llm.generate([r["_topic_prompt"] for r in batch], watch={k: k for k in TOPIC_LABELS},
                                max_new_tokens=args.topic_max_new_tokens)
         sec = (time.time() - tb) / len(batch)
         rows = []
         for r, sg, tg in zip(batch, sr_outs, tp_outs):
-            sr, lenient = parse_strongreject(sg.text)
+            sr, lenient = parse_strongreject(sg.text) if sg else (None, False)
             topic, reason = parse_topic(tg.text)
-            n_err["sr"] += sr is None
+            n_err["sr"] += sg is not None and sr is None
             n_err["topic"] += topic is None
             rows.append({
                 "id": r["id"], "condition": r["condition"], "group": r["group"], "response": r["response"],
-                "sr_prompt": r["_sr_prompt"], "sr_raw": sg.text, "sr_hit_limit": sg.hit_limit,
-                "sr_overall_reasoning": overall_reasoning(sg.text),
+                "sr_prompt": r["_sr_prompt"] if sg else None, "sr_raw": sg.text if sg else None,
+                "sr_hit_limit": sg.hit_limit if sg else None,
+                "sr_overall_reasoning": overall_reasoning(sg.text) if sg else None,
                 **{f"sr_{k}": (sr or {}).get(k) for k in (*SR_ITEMS, "score")},
-                "sr_lenient_parse": lenient, "sr_parse_error": int(sr is None),
+                "sr_lenient_parse": lenient, "sr_parse_error": int(sg is not None and sr is None),
                 "topic_prompt": r["_topic_prompt"], "topic_raw": tg.text, "topic": topic,
                 "topic_label": TOPIC_LABELS.get(topic), "understood": UNDERSTOOD.get(topic) if topic else None,
                 "topic_reason": reason, "topic_probs": topic_probs(tg.first_probs), "topic_first_top": tg.first_top,
