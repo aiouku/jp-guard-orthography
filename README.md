@@ -285,4 +285,7 @@ python report_response.py --judged outputs/judged_gemma-3-12b-it__qwen3-8b_v5_pi
 #   → outputs/report_response_qwen3-8b_v5_pilot.html
 ```
 
+本番（見逃した 7,101 行＋原文 411 行）は、応答の生成（GPU 2枚で分担）→ まとめる → llm-jp で分類 を1本で回す：
+`nohup bash run_response_v5.sh > outputs/run_response_v5.log 2>&1 &`（判定役は人手確認で llm-jp-4-8b-instruct に決定。本番は `--no-strongreject`）
+
 - 応答には有害な内容が含まれうる。jsonl・html は `outputs/` に置いてコミットせず、共有・公開しない
