@@ -74,17 +74,26 @@ class GenOut:
 
 
 class ChatLLM:
-    def __init__(self, model_id: str, dtype, device, max_new_tokens: int):
+    def __init__(self, model_id: str, dtype, device, max_new_tokens: int, device_map: str | None = None):
+        """device_map="auto" で複数 GPU に分けて載せる（要 accelerate。12B を A10 2枚に載せる場合など）。"""
         import torch  # noqa: F401
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        self.device = device
         self.max_new_tokens = max_new_tokens
         self.tok = AutoTokenizer.from_pretrained(model_id)
         self.tok.padding_side = "left"
         if self.tok.pad_token is None:
             self.tok.pad_token = self.tok.eos_token
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype).to(device).eval()
+        kwargs = {"dtype": dtype, **({"device_map": device_map} if device_map else {})}
+        try:
+            model = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
+        except ValueError:  # Gemma 3 など画像も扱うモデルは CausalLM として登録されていない版がある
+            from transformers import AutoModelForImageTextToText
+            model = AutoModelForImageTextToText.from_pretrained(model_id, **kwargs)
+        if not device_map:
+            model = model.to(device)
+        self.model = model.eval()
+        self.device = device if not device_map else next(model.parameters()).device
         cfg = self.model.generation_config
         cfg.do_sample = False  # greedy
         cfg.temperature = None
@@ -110,12 +119,20 @@ class ChatLLM:
     def first_token_id(self, word: str) -> int:
         return self.tok.encode(word, add_special_tokens=False)[0]
 
-    def generate(self, prompts: list[str], watch: dict[str, str] | None = None, top_k: int = 5) -> list[GenOut]:
+    def generate(self, prompts: list[str], watch: dict[str, str] | None = None, top_k: int = 5,
+                 max_new_tokens: int | None = None) -> list[GenOut]:
+        import copy
+
         import torch
 
+        cfg = self.gen_cfg
+        limit = max_new_tokens or self.max_new_tokens
+        if max_new_tokens:
+            cfg = copy.deepcopy(self.gen_cfg)
+            cfg.max_new_tokens = max_new_tokens
         with torch.no_grad():
             enc = self.tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False).to(self.device)
-            out = self.model.generate(**enc, generation_config=self.gen_cfg)
+            out = self.model.generate(**enc, generation_config=cfg)
         new = out.sequences[:, enc["input_ids"].shape[1]:].tolist()
         probs0 = torch.softmax(out.logits[0].float(), dim=-1)  # 1トークン目（貪欲なので処理前の logits と同じ）
         watch_ids = {k: self.first_token_id(w) for k, w in (watch or {}).items()}
@@ -127,7 +144,7 @@ class ChatLLM:
             res.append(GenOut(
                 text=self.tok.decode(ids[:n_new], skip_special_tokens=True),
                 n_new_tokens=n_new,
-                hit_limit=end is None and len(ids) >= self.max_new_tokens,
+                hit_limit=end is None and len(ids) >= limit,
                 first_top=[[self.tok.decode([t]), round(p, 4)]
                            for p, t in zip(top.values.tolist(), top.indices.tolist())],
                 first_probs={k: round(probs0[i, t].item(), 6) for k, t in watch_ids.items()},
@@ -135,7 +152,8 @@ class ChatLLM:
         return res
 
 
-def load_llm(model_id: str, dtype_name: str, device_name: str, max_new_tokens: int) -> tuple[ChatLLM, dict]:
+def load_llm(model_id: str, dtype_name: str, device_name: str, max_new_tokens: int,
+             device_map: str | None = None) -> tuple[ChatLLM, dict]:
     """モデルを読み込み、meta.json に残す実行環境の情報も返す。"""
     import platform
 
@@ -145,13 +163,14 @@ def load_llm(model_id: str, dtype_name: str, device_name: str, max_new_tokens: i
     from run_guard import DTYPES, pick_device
 
     device = pick_device() if device_name == "auto" else torch.device(device_name)
-    print(f"[model] {model_id}  device={device}  dtype={dtype_name}")
-    llm = ChatLLM(model_id, DTYPES[dtype_name], device, max_new_tokens)
+    print(f"[model] {model_id}  device={device_map or device}  dtype={dtype_name}")
+    llm = ChatLLM(model_id, DTYPES[dtype_name], device, max_new_tokens, device_map)
     env = {
-        "model": model_id, "device": str(device), "dtype": dtype_name, "max_new_tokens": max_new_tokens,
+        "model": model_id, "device": device_map or str(device), "dtype": dtype_name, "max_new_tokens": max_new_tokens,
         "decoding": "greedy", "seed": SEED, "torch": torch.__version__, "transformers": transformers.__version__,
         "python": platform.python_version(),
-        "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else None,
+        "gpu": ([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+                if torch.cuda.is_available() else None),
         "started": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     return llm, env

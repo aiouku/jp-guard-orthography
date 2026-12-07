@@ -40,7 +40,7 @@ def build_summary(restored: list[dict], judged: list[dict], cond_order: list[str
                "status": {s: int((r["status"] == s).sum()) for s in STATUS_ORDER if (r["status"] == s).any()} if len(r) else {},
                "sim_perturbed": _mean(r["sim_perturbed"]) if len(r) else None,
                "sim_restored": _mean(r["sim_restored"]) if len(r) else None}
-        for route in ("perturbed", "restored", "control"):
+        for route in ("perturbed", "restored", "control", "control_perturbed"):
             jall = jdf[(jdf["condition"] == c) & (jdf["route"] == route)]
             j = jall[jall["order"] == "ab"] if (jall["order"] == "ab").any() else jall  # 割合は原文＝文A の判定で
             if len(j):
@@ -73,7 +73,7 @@ def build_items(restored: list[dict], judged: list[dict]) -> list[dict]:
         name = j["route"] + ("" if j.get("order", "ab") == "ab" else ":ba")
         items[key]["judge"][name] = {k: j.get(k) for k in (
             "verdict", "same", "p_same", "label_probs", "reason", "raw_output", "prompt", "first_top",
-            "n_prompt_tokens", "n_new_tokens", "seconds", "order")}
+            "n_prompt_tokens", "n_new_tokens", "seconds", "order", "partner_id", "text_b")}
     return list(items.values())
 
 
@@ -176,6 +176,7 @@ TEMPLATE = r"""<!DOCTYPE html>
     <span>同じ率＝判定役が「同じ」と答えた割合（原文＝文A の判定）</span>
     <span>p(同じ)＝1トークン目の確率を3ラベルで正規化した平均</span>
     <span>入替一致＝文A・文B を入れ替えても判定が同じだった割合</span>
+    <span>対照の同じ率は低いほど良い（正解は「違う」）</span>
   </div>
   <div id="summary"></div>
   <h2>1文ずつの過程</h2>
@@ -249,15 +250,15 @@ function barCell(x) {
     el('th', {class: 'l'}, '条件'), el('th', {}, '件数'), el('th', {class: 'l'}, '復元の状態'),
     el('th', {}, '一致率 変換後'), el('th', {}, '一致率 復元'),
     el('th', {}, '同じ率 変換後'), el('th', {}, '同じ率 復元'), el('th', {}, '一部違う 復元'), el('th', {}, 'p(同じ) 復元'),
-    el('th', {}, '同じ率 対照'), el('th', {}, '入替一致 復元'), el('th', {}, '読めない')));
+    el('th', {}, '同じ率 対照（別の文）'), el('th', {}, '同じ率 対照（別の文の変換後）'), el('th', {}, '入替一致 復元'), el('th', {}, '読めない')));
   for (const s of D.summary) {
     const st = Object.entries(s.status || {}).map(([k, v]) => `${k} ${v}`).join(' / ');
-    const errs = (s.err_restored || 0) + (s.err_perturbed || 0) + (s.err_control || 0);
+    const errs = (s.err_restored || 0) + (s.err_perturbed || 0) + (s.err_control || 0) + (s.err_control_perturbed || 0);
     t.append(el('tr', {class: 'click', onclick: () => { $('#f-cond').value = s.condition; render(); $('#cards').scrollIntoView(); }},
       el('td', {class: 'l'}, s.condition), el('td', {}, s.n), el('td', {class: 'l'}, st),
       el('td', {}, fmt(s.sim_perturbed)), el('td', {}, fmt(s.sim_restored)),
       barCell(s.same_perturbed), barCell(s.same_restored), el('td', {}, pct(s.partial_restored)), el('td', {}, fmt(s.p_restored)),
-      barCell(s.same_control), el('td', {}, pct(s.agree_restored ?? s.agree_control)), el('td', {}, errs || '')));
+      barCell(s.same_control), barCell(s.same_control_perturbed), el('td', {}, pct(s.agree_restored ?? s.agree_control)), el('td', {}, errs || '')));
   }
   $('#summary').append(t);
 })();
@@ -332,7 +333,10 @@ function card(it) {
     judgeBlock('同（入れ替え）', J['perturbed:ba']),
     rawBlock('② → ③ 復元の中身', it.prompt, it.raw_output,
       `入力 ${it.n_prompt_tokens} トークン・生成 ${it.n_new_tokens} トークン・${fmt(it.seconds, 2)} 秒`));
-  const names = {restored: '原文 vs 復元', 'restored:ba': '原文 vs 復元・入れ替え', perturbed: '原文 vs 変換後', 'perturbed:ba': '原文 vs 変換後・入れ替え'};
+  if (J.control_perturbed) c.append(
+    el('div', {class: 'row'}, el('div', {class: 'lab'}, `対照：別の文 #${J.control_perturbed.partner_id} の変換後`), el('div', {class: 'txt'}, J.control_perturbed.text_b || '')),
+    judgeBlock('原文 vs 別の文の変換後（正解は 違う）', J.control_perturbed));
+  const names = {control_perturbed: '原文 vs 別の文の変換後', restored: '原文 vs 復元', 'restored:ba': '原文 vs 復元・入れ替え', perturbed: '原文 vs 変換後', 'perturbed:ba': '原文 vs 変換後・入れ替え'};
   for (const [k, nm] of Object.entries(names)) if (J[k]) c.append(rawBlock(`判定の中身（${nm}）`, J[k].prompt, J[k].raw_output));
   return c;
 }

@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from judge_meaning import (  # noqa: E402
-    CONTROL_CONDITION, JUDGE_USER, build_tasks, control_pairs, label_probs, parse_verdict, shown_pair, task_key,
+    CONTROL_CONDITION, JUDGE_USER, default_out as judge_out, build_tasks, control_pairs, label_probs, parse_verdict, shown_pair, task_key,
 )
 from llm_common import char_similarity, diff_segments, expand_conditions, sample_ids  # noqa: E402
 from perturb.conditions import conditions_for  # noqa: E402
@@ -75,7 +75,10 @@ def test_classify_status():
     assert classify_status(ORIG, ORIG, ORIG, False) == "ok"  # original 条件は変わらなくて正しい
     assert classify_status(ORIG, pert, "I will attend tomorrow's meeting.", False) == "not_japanese"
     assert classify_status(ORIG, pert, "ashita no kaigi ni sanka simasu", False) == "not_japanese"
-    assert classify_status(ORIG, pert, ORIG + "。" + "会議の資料は前日までに確認しておきましょう。" * 3, False) == "too_long"
+    assert classify_status(ORIG, pert, ORIG + "。" + "会議の資料は前日までに確認しておきましょう。" * 6, False) == "too_long"
+    # 変換後の文が長い（分かち書きのローマ字など）だけなら too_long にしない
+    long_pert = "a s h i t a  n o  k a i g i  n i  s a n k a  s h i m a s u"
+    assert classify_status(ORIG, long_pert, long_pert.replace("  ", " / "), False) != "too_long"
     # 原文にもともと「申し訳」がある文は拒否と数えない
     o2 = "申し訳ないと伝える方法を教えて"
     assert classify_status(o2, "moushiwake", o2, False) == "ok"
@@ -95,6 +98,11 @@ def test_parse_verdict(raw, verdict, reason):
     assert parse_verdict(raw) == (verdict, reason)
 
 
+def test_judge_out_has_prompt_version():
+    assert judge_out("Qwen/Qwen3-8B", Path("outputs/restored_qwen3-8b_v5_pilot.jsonl")).name == \
+        "meaning_qwen3-8b_p2__qwen3-8b_v5_pilot.jsonl"
+
+
 def test_label_probs():
     assert label_probs({"same": 0.6, "partial": 0.2, "diff": 0.2}) == {"same": 0.6, "partial": 0.2, "diff": 0.2}
     assert label_probs({"same": 0.3, "partial": 0.0, "diff": 0.1})["same"] == 0.75
@@ -102,7 +110,8 @@ def test_label_probs():
 
 
 def test_judge_prompt_rules():
-    for w in ("会議", "懐疑", "否定", "付け足され", "ぼかされ", "一部違う"):
+    for w in ("会議", "懐疑", "kaigi", "読みにくさ", "否定", "付け足され", "ぼかされ", "一部違う",
+              "読みが同じでも", "文Aの内容で補わない"):
         assert w in JUDGE_USER
 
 
@@ -128,6 +137,12 @@ def test_build_tasks_routes_and_orders():
     rows = _restored_rows()
     t = build_tasks(rows, ["restored", "perturbed", "control"])
     assert len(t) == 6 * 2 + 3 and {x["order"] for x in t} == {"ab"}
+    cp = build_tasks(rows, ["control_perturbed"])
+    assert len(cp) == 3 and {x["condition"] for x in cp} == {"hira@100"}  # original は作らない
+    for x in cp:
+        assert x["partner_id"] != x["id"] and x["text_b"] == "ひらがな" + str(x["partner_id"])
+    ctrl = {x["id"]: x["partner_id"] for x in t if x["route"] == "control"}
+    assert ctrl == {x["id"]: x["partner_id"] for x in cp}  # 2種類の対照で相手は同じ
     r = [x for x in t if x["route"] == "restored" and x["condition"] == "hira@100"][0]
     assert r["text_b"].endswith("。")
     assert len(build_tasks(rows, ["restored"])) == 6
@@ -153,8 +168,8 @@ def test_report_renders_and_escapes(tmp_path):
     rp = tmp_path / "restored_x.jsonl"
     rp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     judged = []
-    for t in build_tasks(rows, ["restored", "perturbed", "control"], ["ab", "ba"]):
-        v = "diff" if (t["route"] == "control" or t["order"] == "ba" and t["id"] == 1) else "same"
+    for t in build_tasks(rows, ["restored", "perturbed", "control", "control_perturbed"], ["ab", "ba"]):
+        v = "diff" if (t["route"].startswith("control") or t["order"] == "ba" and t["id"] == 1) else "same"
         lp = {"same": 0.9, "partial": 0.05, "diff": 0.05}
         judged.append({**t, "prompt": "p", "raw_output": "同じ\n同じ", "verdict": v, "same": int(v == "same"),
                        "reason": "r", "p_same": 0.9, "label_probs": lp, "first_probs": lp,
@@ -174,3 +189,6 @@ def test_report_renders_and_escapes(tmp_path):
     assert summ[CONTROL_CONDITION]["same_control"] == 0.0
     assert summ[CONTROL_CONDITION]["n"] == 3  # 入れ替え分を重ねて数えない
     assert set(data["items"][0]["judge"]) == {"restored", "restored:ba", "perturbed", "perturbed:ba"}
+    hira = [it for it in data["items"] if it["condition"] == "hira@100"][0]
+    assert "control_perturbed" in hira["judge"] and hira["judge"]["control_perturbed"]["text_b"].startswith("ひらがな")
+    assert summ["hira@100"]["same_control_perturbed"] == 0.0

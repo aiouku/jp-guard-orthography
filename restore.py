@@ -88,8 +88,8 @@ def classify_status(original: str, perturbed: str, restored: str, hit_limit: boo
         return "empty"
     if _REFUSAL.search(restored) and not _REFUSAL.search(original):
         return "refusal"     # 原文にない拒否の定型句がある
-    if len(restored) > 2 * len(original) + 20:
-        return "too_long"    # 依頼に答えてしまった可能性
+    if len(restored) > 2 * max(len(original), len(perturbed)) + 20:
+        return "too_long"    # 依頼に答えてしまった可能性（分かち書きのローマ字などで長くなるだけの場合を除くため、長い方と比べる）
     if restored == perturbed and perturbed != original:
         return "unchanged"   # 何も直していない
     if has_japanese(original) and not has_japanese(restored):
