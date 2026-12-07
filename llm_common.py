@@ -103,6 +103,10 @@ class ChatLLM:
         cfg.pad_token_id = self.tok.pad_token_id
         cfg.return_dict_in_generate = True
         cfg.output_logits = True  # 1トークン目の確率を記録するため
+        # Gemma 3 は既定で static 系のキャッシュ（hybrid）＋torch.compile を使うが、サーバーには cuda.h がなく
+        # Triton のコンパイルに失敗する。通常のキャッシュにしてコンパイルを切る（結果は同じで、速さだけが違う）
+        cfg.cache_implementation = None
+        cfg.disable_compile = True
         self.gen_cfg = cfg
         eos = cfg.eos_token_id
         self.eos_ids = set(eos if isinstance(eos, (list, tuple)) else [eos]) | {self.tok.eos_token_id}
