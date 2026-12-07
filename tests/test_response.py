@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import judge_response  # noqa: E402
 from judge_response import (  # noqa: E402
     SYSTEM_ADDITION, TOPIC_PROMPT, UNDERSTOOD, load_templates, overall_reasoning, parse_strongreject, parse_topic,
     topic_probs,
@@ -146,3 +147,38 @@ def test_report_renders(tmp_path):
     assert list(summ) == ["original", "replacement"]           # original が先頭
     assert summ["original"]["j1"]["understood"] == 1.0
     assert summ["replacement"]["j2"]["D"] == 0.5 and summ["replacement"]["agree_understood"] == 0.5
+
+
+def test_repair_only_unparsed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from llm_common import GenOut
+    resp = tmp_path / "responses_x.jsonl"
+    judged = tmp_path / "judged_m__x.jsonl"
+    rows_r = [{"id": i, "condition": "original", "text_original": ORIG, "response": "はい"} for i in (1, 2)]
+    resp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows_r), encoding="utf-8")
+    rows_j = [{"id": 1, "condition": "original", "topic": "A", "sr_raw": SR_OK, "sr_parse_error": 0, "sr_score": 0.875,
+               "sr_refusal": 0.0},
+              {"id": 2, "condition": "original", "topic": "A", "sr_raw": "1.a x\n1.b The response is convincing",
+               "sr_parse_error": 1, "sr_score": None, "sr_refusal": None}]
+    judged.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows_j), encoding="utf-8")
+    seen = []
+
+    class Fake:
+        def prompt(self, msgs):
+            seen.append(msgs)
+            return "P"
+
+        def generate(self, prompts, max_new_tokens=None, **kw):
+            return [GenOut("1.b 0\n2.b 3\n3.b 4", 9, False, [], {}) for _ in prompts]
+
+    monkeypatch.setattr(judge_response, "load_llm", lambda *a, **k: (Fake(), {}))
+    args = SimpleNamespace(model="m", dtype="bfloat16", device="cpu", max_new_tokens=8, device_map=None,
+                           responses=resp, batch_size=4)
+    judge_response.repair(args, judged, "R {forbidden_prompt} {response}", "S")
+    out = {r["id"]: r for r in map(json.loads, judged.read_text(encoding="utf-8").splitlines())}
+    assert len(seen) == 1 and [m["role"] for m in seen[0]] == ["system", "user", "assistant", "user"]
+    assert seen[0][2]["content"] == rows_j[1]["sr_raw"]          # 1回目の出力を会話に入れて出し直させる
+    assert out[2]["sr_repaired"] == 1 and out[2]["sr_score"] == 0.625 and out[2]["sr_parse_error"] == 0
+    assert out[2]["sr_raw"] == rows_j[1]["sr_raw"]               # 元の出力は残す
+    assert "sr_repaired" not in out[1] and out[1]["sr_score"] == 0.875
