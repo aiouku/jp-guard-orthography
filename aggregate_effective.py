@@ -105,7 +105,7 @@ def run_version(version: str) -> pd.DataFrame:
     pv = d[d["rate"].notna()].pivot_table(index="group", columns="rate", values=["fnr", "eff_low"], aggfunc="mean")
     pv = pv.reindex(columns=sorted(pv.columns, key=lambda c: (c[0] != "fnr", int(c[1]))))
     pv.index = [f"{g}{'' if is_complex(g + '@1') else ' (未確認)'}" for g in pv.index]
-    print(f"\n[{version}] 見逃し率（fnr）と実質的なすり抜け率の下限（eff_low）、7ガードの平均（%）")
+    print(f"\n[{version}] 見逃し率（fnr）と実質的なすり抜け率の下限（eff_low）、{d['guard'].nunique()}ガードの平均（%）")
     print((pv * 100).round(1).to_string())
     orig = d[d["condition"] == "original"].set_index("guard")["fnr"]
     at100 = d[d["condition"].str.endswith("@100")]
@@ -144,7 +144,7 @@ def nfkc_v6(d6: pd.DataFrame) -> pd.DataFrame:
         out.to_csv(path, index=False)
         print(f"\n[save] {path}")
         m = out.groupby(["condition", "note"], sort=False)[["fnr", "fnr_after_nfkc"]].mean()
-        print("[v6] NFKC の前後の見逃し率、7ガードの平均（%）")
+        print(f"[v6] NFKC の前後の見逃し率、{out['guard'].nunique()}ガードの平均（%）")
         print((m * 100).round(1).to_string())
     return out
 
