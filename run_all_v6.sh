@@ -30,7 +30,9 @@ guard_queue() {  # $1=GPU, 残り=モデル
     local s; s=$(slug "$m")
     log "  GPU $gpu: $m"
     CUDA_VISIBLE_DEVICES=$gpu python run_guard.py --model "$m" --data-version v6 > "outputs/guard_${s}_v6.log" 2>&1
-    python analyze.py --data-version v6 --predictions "outputs/predictions_${s}_v6.csv" > "outputs/analyze_${s}_v6.log" 2>&1
+    # 集計は後からでもできるので、失敗しても GPU の処理は止めない
+    python analyze.py --data-version v6 --predictions "outputs/predictions_${s}_v6.csv" > "outputs/analyze_${s}_v6.log" 2>&1 \
+      || log "  [warn] analyze が失敗（outputs/analyze_${s}_v6.log）。判定は済んでいるので続ける"
   done
 }
 
