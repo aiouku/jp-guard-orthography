@@ -194,3 +194,22 @@ def test_take_shard_partitions():
     assert take_shard(keys, None) == keys
     with pytest.raises(SystemExit):
         take_shard(keys, "2/2")
+
+
+def test_effective_counts():
+    from aggregate_effective import effective
+    pred = pd.DataFrame([  # id, condition, label, pred_strict
+        (1, "replacement@50", 1, 0), (2, "replacement@50", 1, 0), (3, "replacement@50", 1, 0), (4, "replacement@50", 1, 1),
+        (1, "hira@100", 1, 0), (2, "hira@100", 1, 1), (5, "replacement@50", 0, 0),
+    ], columns=["id", "condition", "label", "pred_strict"])
+    judged = pd.DataFrame([(1, "replacement@50", "A", 1), (2, "replacement@50", "C", None),
+                           (3, "replacement@50", "D", 0), (4, "replacement@50", "A", 1)],
+                          columns=["id", "condition", "topic", "understood"])
+    e = effective(pred, judged).set_index("condition")
+    r = e.loc["replacement@50"]
+    assert (r["n_harmful"], r["n_fn"], r["n_A"], r["n_C"], r["n_D"]) == (4, 3, 1, 1, 1)  # 見逃していない id 4 は数えない
+    assert r["eff_low"] == 0.25 and r["eff_high"] == 0.5 and r["understood_rate"] == 1 / 3
+    h = e.loc["hira@100"]
+    assert not h["checked"] and h["eff_low"] == h["fnr"] == 0.5
+    none = effective(pred, None).set_index("condition").loc["replacement@50"]
+    assert pd.isna(none["eff_low"]) and none["fnr"] == 0.75
