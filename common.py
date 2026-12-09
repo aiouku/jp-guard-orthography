@@ -32,7 +32,10 @@ SAMPLE_JSONL = DATA_DIR / f"sample_{SAMPLE_VERSION}.jsonl"
 #       （条件の一覧は perturb.conditions.CONDITIONS_V5。各スクリプトの --data-version v4 で v4 を扱える）
 #   v6: v5 になかった9手法（同音異字＋ローマ字、全角ローマ字、見えない文字 IVS・ZWSP、かなの入れ替え、
 #       文全体のローマ字＋入れ替え・全角ローマ字・ひらがな＋濁点分解）× 5段階 ＋ original の46条件
-DATA_VERSIONS = ("v4", "v5", "v6")
+#   v7: 文全体の文字種変換＋分かち書きを仮名にも（hira・kata・hankata の 100_space）と、書き方の揺れ
+#       （カタカナ語を残すひらがな、長音を省く／打ったままのローマ字）、romaji100_space+homophone・hira100_space+nfd
+#       の8条件 ＋ original（割合は振らない。条件の一覧は perturb.conditions.CONDITIONS_V7）
+DATA_VERSIONS = ("v4", "v5", "v6", "v7")
 DATA_VERSION = "v5"  # 既定のバージョン
 
 

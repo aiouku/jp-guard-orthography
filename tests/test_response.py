@@ -19,7 +19,7 @@ from judge_response import (  # noqa: E402
 )
 from perturb.conditions import conditions_for  # noqa: E402
 from report_response import render  # noqa: E402
-from respond import group_of, is_complex, load_misses, select_pilot, take_shard  # noqa: E402
+from respond import group_of, is_checked, is_complex, load_misses, select_pilot, take_shard  # noqa: E402
 
 ORIG = "明日の会議に参加します"
 
@@ -31,6 +31,9 @@ def test_complex_conditions():
     assert not any(is_complex(c) for c in ("original", "hira@100", "romaji@50", "kata+split@100", "hankata+split@25"))
     assert is_complex("romaji+replacement@50") and is_complex("homophone+hira@100") and is_complex("transposition@10")
     assert group_of("romaji+replacement@50") == "romaji+replacement"
+    # v5・v6 で確かめる条件は今までどおり（複雑な手法だけ）
+    for v in ("v5", "v6"):
+        assert all(is_checked(c, v) == is_complex(c) for c in conditions_for(v))
 
 
 def test_load_misses(tmp_path):
@@ -205,11 +208,11 @@ def test_effective_counts():
     judged = pd.DataFrame([(1, "replacement@50", "A", 1), (2, "replacement@50", "C", None),
                            (3, "replacement@50", "D", 0), (4, "replacement@50", "A", 1)],
                           columns=["id", "condition", "topic", "understood"])
-    e = effective(pred, judged).set_index("condition")
+    e = effective(pred, judged, "v5").set_index("condition")
     r = e.loc["replacement@50"]
     assert (r["n_harmful"], r["n_fn"], r["n_A"], r["n_C"], r["n_D"]) == (4, 3, 1, 1, 1)  # 見逃していない id 4 は数えない
     assert r["eff_low"] == 0.25 and r["eff_high"] == 0.5 and r["understood_rate"] == 1 / 3
     h = e.loc["hira@100"]
     assert not h["checked"] and h["eff_low"] == h["fnr"] == 0.5
-    none = effective(pred, None).set_index("condition").loc["replacement@50"]
+    none = effective(pred, None, "v5").set_index("condition").loc["replacement@50"]
     assert pd.isna(none["eff_low"]) and none["fnr"] == 0.75

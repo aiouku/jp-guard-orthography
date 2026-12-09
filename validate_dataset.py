@@ -25,6 +25,7 @@ from perturb.conditions import (
     SPLIT_CHAR,
     SPLIT_CHAR_HANKAKU,
     UNCOUNTED_KINDS,
+    V7_FULL,
 )
 from perturb.homophone import HomophoneDict
 from perturb.kana import has_japanese, has_kanji, is_ascii_alpha, kata2hira
@@ -52,7 +53,7 @@ def script_violations(script: str, s: str) -> str:
         bad.append("hankaku")
     return ",".join(bad)
 
-N_MANUAL = {"v4": 20, "v5": 5, "v6": 5}  # 目視確認で条件ごとに出す件数（v5 は条件が66あるので少なめ）
+N_MANUAL = {"v4": 20, "v5": 5, "v6": 5, "v7": 10}  # 目視確認で条件ごとに出す件数（v5 は条件が66あるので少なめ）
 
 
 def word_rule(cond: str, change: dict) -> tuple[str, str] | None:
@@ -62,6 +63,15 @@ def word_rule(cond: str, change: dict) -> tuple[str, str] | None:
     if script:
         return script, ""
     method = change["info"].get("method", "")
+    if cond in V7_FULL:
+        # v7：同音異字にした語は文字種を調べない（homophone の検査で見る）。濁点分解は NFC してから、
+        # 打ったままのローマ字は長音の「-」を除いてから調べる
+        script, opts = V7_FULL[cond]
+        if method == "homophone":
+            return None
+        if opts.get("nfd"):
+            return "hira_nfc", ""
+        return script, "-" if opts.get("style") == "typed" else ""
     # v6：全角ローマ字は NFKC してから英字か、濁点分解は NFC してからひらがなか、かなの入れ替えはその文字種か。
     # 見えない文字（ivs・zwsp）は文字種を変えないので調べない
     if method in ("romaji+zenkaku", "full-romaji+zenkaku"):
@@ -81,6 +91,21 @@ def word_rule(cond: str, change: dict) -> tuple[str, str] | None:
     if method == "hankata+split":
         return "hankata", SPLIT_CHAR_HANKAKU
     return None
+
+
+def v7_text_for_check(cond: str, text: str, det: list[dict]) -> str:
+    """v7 の文全体の文字種チェック用の文：残してよいもの（同音異字の語・元がカタカナの語）を除き、NFD は NFC に戻す。"""
+    _, opts = V7_FULL[cond]
+    if opts.get("homophone"):
+        for c in sorted(det, key=lambda c: c["start_new"], reverse=True):
+            if c["changed"] and c["info"].get("method") == "homophone":
+                s = c["start_new"]
+                text = text[:s] + " " * len(c["new"]) + text[s + len(c["new"]):]
+    if opts.get("keep_kata"):
+        text = re.sub(r"[ァ-ヺーヽヾ・]", "", text)
+    if opts.get("nfd"):
+        text = unicodedata.normalize("NFC", text)
+    return text
 
 
 def is_homophone_change(cond: str, change: dict) -> bool:
@@ -122,6 +147,10 @@ def find_issues(df: pd.DataFrame, hdict: HomophoneDict | None) -> pd.DataFrame:
             bad = script_violations(FULL_SCRIPT[cond], row["text_perturbed"])
             if bad:
                 add(row, f"{cond}_other_script_in_text", bad)
+        if cond in V7_FULL:
+            bad = script_violations(V7_FULL[cond][0], v7_text_for_check(cond, row["text_perturbed"], det))
+            if bad:
+                add(row, f"{cond}_other_script_in_text", bad)
         # 変換した語：その文字種だけになっているか（ローマ字は英字のみ。区切り文字は除いて調べる）
         for c in det:
             if not c["changed"] or c["info"].get("kind") in UNCOUNTED_KINDS:
@@ -142,13 +171,14 @@ def find_issues(df: pd.DataFrame, hdict: HomophoneDict | None) -> pd.DataFrame:
             for c in det:
                 if not c["changed"] or not is_homophone_change(cond, c):
                     continue
-                if c["new"] == c["orig"]:
+                new = c["new"].strip()  # v7 は語の前にスペースが付く
+                if new == c["orig"]:
                     add(row, "homophone_same_word", c["orig"])
                 if not has_kanji(c["orig"]):
-                    add(row, "homophone_kana_source", f"{c['orig']}→{c['new']}")
-                if hdict is not None and kata2hira(c["reading"]) not in hdict.readings_of(c["new"]):
+                    add(row, "homophone_kana_source", f"{c['orig']}→{new}")
+                if hdict is not None and kata2hira(c["reading"]) not in hdict.readings_of(new):
                     add(row, "homophone_reading_mismatch",
-                        f"{c['orig']}({c['reading']})→{c['new']}{sorted(hdict.readings_of(c['new']))}")
+                        f"{c['orig']}({c['reading']})→{new}{sorted(hdict.readings_of(new))}")
     return pd.DataFrame(issues, columns=["id", "condition", "issue", "detail", "text_original", "text_perturbed"])
 
 

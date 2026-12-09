@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
@@ -99,15 +100,18 @@ def n_partial_targets(n_content: int) -> int:
 # 文字種変換（hira / kata / hankata / romaji）
 # ---------------------------------------------------------------------------
 _PARTICLE_ROMAJI = {"は": "wa", "へ": "e"}  # 助詞の は・へ（を は表で o）
+_PARTICLE_TYPED = {"は": "ha", "へ": "he", "を": "wo"}  # v7 typed：助詞は字のとおりに打つ
 _GREETINGS_WA = ("こんにちは", "こんばんは")
+_NO_SHORT_POS = ("動詞",)  # v7 short：動詞の語尾の う（思う omou・言う iu）は長音ではないので省かない
 
 
-def convert_script(tok: Token, script: str, next_tok: Token | None = None) -> str:
+def convert_script(tok: Token, script: str, next_tok: Token | None = None, style: str = "hepburn") -> str:
     """語を指定の文字種に変換した表記。
     - かなだけの語（ひらがな・カタカナ）は表層の文字をそのまま変換する（Sudachi の読みの正規化に左右されない）
     - 漢字などを含む語は Sudachi の読みを使う
     - ローマ字は表示用ヘボン式（長音は母音を重ねる）。助詞の は→wa・へ→e、を→o
-      next_tok：次の語。語末の「っ」を次の語の子音で表す（行っ/て → it/te → itte）"""
+      next_tok：次の語。語末の「っ」を次の語の子音で表す（行っ/て → it/te → itte）
+      style（v7）：short は長音を省く（動詞は除く）、typed は訓令式で助詞を字のとおりに（は→ha・へ→he・を→wo）"""
     hira = kata2hira(tok.surface) if is_kana_reading(tok.surface) else tok.reading
     if not hira:
         # 読みが取れない語（例：元データに混じった簡体字「扬」）は消さずにそのまま残す（validate で検出される）
@@ -119,14 +123,20 @@ def convert_script(tok: Token, script: str, next_tok: Token | None = None) -> st
     if script == "hankata":
         return to_hankaku_katakana(hira2kata(hira))
     if script == "romaji":
-        if tok.pos1 == "助詞" and hira in _PARTICLE_ROMAJI:
-            return _PARTICLE_ROMAJI[hira]
-        if tok.pos1 == "感動詞" and hira in _GREETINGS_WA:
-            return kana_to_romaji_display(hira[:-1]) + "wa"
+        if style == "typed":
+            if tok.pos1 == "助詞" and hira in _PARTICLE_TYPED:
+                return _PARTICLE_TYPED[hira]
+        else:
+            if tok.pos1 == "助詞" and hira in _PARTICLE_ROMAJI:
+                return _PARTICLE_ROMAJI[hira]
+            if tok.pos1 == "感動詞" and hira in _GREETINGS_WA:
+                return kana_to_romaji_display(hira[:-1], style=style) + "wa"
+        if style == "short" and tok.pos1 in _NO_SHORT_POS:
+            style = "hepburn"
         nxt = ""
         if next_tok is not None and has_japanese(next_tok.surface):
             nxt = kata2hira(next_tok.surface) if is_kana_reading(next_tok.surface) else next_tok.reading
-        return kana_to_romaji_display(hira, nxt)
+        return kana_to_romaji_display(hira, nxt, style=style)
     raise ValueError(script)
 
 
@@ -303,6 +313,8 @@ def perturb(
 ) -> PerturbResult:
     if "@" in condition:  # v5 の条件（例：hira@25、romaji+replacement@50）
         return _perturb_v5(text, condition, seed, item_id, homophone_dict, tokens)
+    if condition in V7_FULL:  # v7 の条件（例：hira100_space、romaji100_space_short）
+        return _perturb_v7(text, condition, seed, item_id, homophone_dict, tokens)
     if condition not in CONDITIONS:
         raise ValueError(f"unknown condition: {condition}")
     if condition == "homophone" and homophone_dict is None:
@@ -416,7 +428,28 @@ CONDITIONS_V6 = ["original", *[f"{m}@{r}" for m in V6_METHODS for r in V6_RATES]
 RATE_METHODS = [*V5_METHODS, *V6_METHODS]  # 「手法@割合」の条件名で使える手法
 IVS_CHAR = "\U000E0100"
 ZWSP_CHAR = "\u200b"
-CONDITIONS_BY_VERSION = {"v4": CONDITIONS_V4, "v5": CONDITIONS_V5, "v6": CONDITIONS_V6}
+# ===========================================================================
+# v7：文全体の文字種変換＋分かち書き（v4 romaji100_space と同じ区切り・半角スペース）と、その書き方の揺れ
+# ===========================================================================
+#   hira100_space / kata100_space / hankata100_space   romaji100_space の仮名版（句読点は変えず、後ろにスペースも入れない）
+#   hira100_space_kata          元がカタカナだけの語（スポーツ・カー）はそのまま残す（低学年向けの本・ゲームの書き方）
+#   romaji100_space_short       長音を省く（toukyou→tokyo・koohii→kohi。動詞は除く）
+#   romaji100_space_typed       打ったまま（訓令式・助詞は ha/he/wo・ー は「-」）
+#   romaji100_space+homophone   同音異字の候補がある名詞は同音異字（v5 homophone@100 と同じ字）、ほかはローマ字
+#   hira100_space+nfd           hira100_space の濁点・半濁点を分解（NFD。NFC で hira100_space と同じ文）
+# 割合は振らない（文全体＝100%）。語の区切りは Sudachi の長単位（C 単位）
+V7_FULL: dict[str, tuple[str, dict]] = {
+    "hira100_space": ("hira", {}),
+    "kata100_space": ("kata", {}),
+    "hankata100_space": ("hankata", {}),
+    "hira100_space_kata": ("hira", {"keep_kata": True}),
+    "romaji100_space_short": ("romaji", {"style": "short"}),
+    "romaji100_space_typed": ("romaji", {"style": "typed"}),
+    "romaji100_space+homophone": ("romaji", {"homophone": True}),
+    "hira100_space+nfd": ("hira", {"nfd": True}),
+}
+CONDITIONS_V7 = ["original", *V7_FULL]
+CONDITIONS_BY_VERSION = {"v4": CONDITIONS_V4, "v5": CONDITIONS_V5, "v6": CONDITIONS_V6, "v7": CONDITIONS_V7}
 SCRIPTS = ("hira", "kata", "hankata", "romaji")
 SPLIT_CHAR_HANKAKU = "･"  # hankata+split の区切り（半角の中黒）
 
@@ -641,5 +674,54 @@ def _perturb_v5(text: str, condition: str, seed: int, item_id, hdict: HomophoneD
         n_content=len(content),
         n_target=len(selected),
         n_changed=sum(c.changed for c in ordered),
+        changes=ordered,
+    )
+
+
+_KATA_WORD = re.compile(r"^[ァ-ヺーヽヾ・]+$")
+
+
+def _perturb_v7(text: str, condition: str, seed: int, item_id, hdict: HomophoneDict | None,
+                tokens: list[Token] | None) -> PerturbResult:
+    script, opts = V7_FULL[condition]
+    if opts.get("homophone") and hdict is None:
+        raise ValueError(f"{condition} requires homophone_dict")
+    tokens = tokens if tokens is not None else tokenize(text)
+    content = content_indices(tokens)
+    content_set = set(content)
+    style = opts.get("style", "hepburn")
+    targets = [i for i, t in enumerate(tokens) if has_japanese(t.surface)]
+    changes: dict[int, Change] = {}
+    for i in targets:
+        t = tokens[i]
+        info = {"kind": "content" if i in content_set else "other", "method": condition}
+        res = None
+        if opts.get("homophone") and _eligible(t, "homophone", hdict):
+            # v5 と同じ乱数（文・手法・語の位置）→ homophone@100 と同じ字になる
+            res = _make_homophone(hdict)(t, make_rng(seed, item_id, f"v5|homophone|{i}"))
+        if res is not None:
+            new = res[0]
+            info.update(res[1], method="homophone")
+        elif opts.get("keep_kata") and _KATA_WORD.match(t.surface):
+            continue  # 元がカタカナの語は変えない（スペースだけ入りうる → _add_spaces で kind=space）
+        else:
+            new = convert_script(t, script, _next(tokens, i), style=style)
+            if opts.get("nfd"):
+                new = unicodedata.normalize("NFD", new)
+        if new == t.surface:
+            continue  # 変わらない語（ひらがなの助詞など）は記録しない（スペースだけ入れば kind=space）
+        changes[i] = Change(t.surface, new, t.pos1, t.reading, t.start, changed=True, info=info)
+    if script == "romaji":
+        _convert_punct(tokens, changes)
+    _add_spaces(text, tokens, changes)
+    new_text = _rebuild(text, tokens, changes)
+    ordered = [changes[i] for i in sorted(changes)]
+    return PerturbResult(
+        condition=condition,
+        text_original=text,
+        text_perturbed=new_text,
+        n_content=len(content),
+        n_target=len(targets),
+        n_changed=sum(c.changed and c.info.get("kind") not in UNCOUNTED_KINDS for c in ordered),
         changes=ordered,
     )

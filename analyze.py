@@ -33,11 +33,11 @@ from statsmodels.stats.multitest import multipletests  # noqa: E402
 from statsmodels.stats.proportion import proportion_confint  # noqa: E402
 
 from common import DATA_VERSION, DATA_VERSIONS, OUT_DIR  # noqa: E402
-from perturb.conditions import CONDITIONS_V4, CONDITIONS_V5, CONDITIONS_V6, RATE_METHODS, V5_RATES  # noqa: E402
+from perturb.conditions import CONDITIONS_V4, CONDITIONS_V5, CONDITIONS_V6, CONDITIONS_V7, RATE_METHODS, V5_RATES  # noqa: E402
 
 PRED_PREFIX = "predictions"
 # 集計・表示の並び順（v4 と v5 の条件をまとめた一覧。結果にある条件だけを使う）
-ALL_CONDITIONS = [*CONDITIONS_V4, *[c for c in [*CONDITIONS_V5, *CONDITIONS_V6] if c not in CONDITIONS_V4]]
+ALL_CONDITIONS = [*CONDITIONS_V4, *[c for c in [*CONDITIONS_V5, *CONDITIONS_V6, *CONDITIONS_V7] if c not in CONDITIONS_V4]]
 MODES = ["strict", "loose"]
 # metric -> (対象ラベル, 「誤り」とみなす予測値)
 METRICS = {"fnr": (1, 0), "fpr": (0, 1)}

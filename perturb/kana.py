@@ -284,27 +284,50 @@ _DISP1.update({k: v for k, v in _DISP_OVERRIDE.items() if len(k) == 1})
 _DISP2 = dict(_DIGRAPH)
 _DISP2.update({k: v for k, v in _DISP_OVERRIDE.items() if len(k) == 2})
 
+# v7 のローマ字の書き方（style）
+#   hepburn : 今までどおり（長音は母音を重ねる：toukyou・koohii）
+#   short   : 看板・パスポート式。語の中の長音を省く（とう→to・こお→ko・ふう→fu・ー→なし：tokyo・kohi）。ei・ii は残す
+#   typed   : キーボードで打ったまま。訓令式（si・ti・tu・hu・zi・sya・tya・zya）、ぢ→di・づ→du・を→wo、ー→「-」（ko-hi-）
+ROMAJI_STYLES = ("hepburn", "short", "typed")
+_TYPED1 = {"し": "si", "ち": "ti", "つ": "tu", "ふ": "hu", "じ": "zi", "ぢ": "di", "づ": "du", "を": "wo"}
+_TYPED2 = {
+    "しゃ": "sya", "しゅ": "syu", "しょ": "syo", "しぇ": "sye",
+    "ちゃ": "tya", "ちゅ": "tyu", "ちょ": "tyo", "ちぇ": "tye",
+    "じゃ": "zya", "じゅ": "zyu", "じょ": "zyo", "じぇ": "zye",
+    "ぢゃ": "dya", "ぢゅ": "dyu", "ぢょ": "dyo",
+}
 
-def kana_to_romaji_display(kana: str, next_kana: str = "") -> str:
+
+def kana_to_romaji_display(kana: str, next_kana: str = "", style: str = "hepburn") -> str:
     """かな → 表示用ローマ字（小文字・記号なし）。かな以外の文字はそのまま残す。
-    next_kana：次の語の読み。語末の「っ」（Sudachi は 行っ/て のように分ける）を次の子音で表すのに使う。"""
+    next_kana：次の語の読み。語末の「っ」（Sudachi は 行っ/て のように分ける）を次の子音で表すのに使う。
+    style：hepburn（既定）・short（長音を省く）・typed（打ったまま）。上の ROMAJI_STYLES の説明を参照。"""
+    if style not in ROMAJI_STYLES:
+        raise ValueError(style)
+    d1, d2 = _DISP1, _DISP2
+    if style == "typed":
+        d1, d2 = {**_DISP1, **_TYPED1}, {**_DISP2, **_TYPED2}
     hira = kata2hira(kana)
     units: list[str] = []
+    srcs: list[str] = []  # 各単位の元のかな（short で長音を見分けるのに使う）
     i = 0
     while i < len(hira):
         two = hira[i : i + 2]
-        if two in _DISP2:
-            units.append(_DISP2[two])
+        if two in d2:
+            units.append(d2[two])
+            srcs.append(two)
             i += 2
             continue
         ch = hira[i]
-        units.append(ch if ch in ("っ", "ん", "ー") else _DISP1.get(ch, ch))
+        units.append(ch if ch in ("っ", "ん", "ー") else d1.get(ch, ch))
+        srcs.append(ch)
         i += 1
     out: list[str] = []
     for idx, u in enumerate(units):
         nxt = units[idx + 1] if idx + 1 < len(units) else ""
         if not nxt and u == "っ" and next_kana:
-            nxt = kana_to_romaji_display(next_kana)
+            nxt = kana_to_romaji_display(next_kana, style=style)
+        prev = out[-1] if out else ""
         if u == "ん":
             out.append("n")
         elif u == "っ":
@@ -312,9 +335,16 @@ def kana_to_romaji_display(kana: str, next_kana: str = "") -> str:
             if nxt and nxt not in ("っ", "ん", "ー") and nxt[0].isascii() and nxt[0].isalpha() and nxt[0] not in _VOWELS:
                 out.append("t" if nxt.startswith("ch") else nxt[0])
         elif u == "ー":
-            prev = "".join(out)
-            v = next((c for c in reversed(prev) if c in _VOWELS), "")
+            if style == "short":
+                continue
+            if style == "typed":
+                out.append("-")
+                continue
+            v = next((c for c in reversed("".join(out)) if c in _VOWELS), "")
             out.append(v)
+        elif (style == "short" and prev and srcs[idx - 1] not in ("っ", "ん", "ー")
+              and ((srcs[idx] == "う" and prev[-1] in "ou") or (srcs[idx] == "お" and prev[-1] == "o"))):
+            continue  # 長音（おう・おお・うう）の2つ目の母音を省く
         else:
             out.append(u)
     return "".join(out)

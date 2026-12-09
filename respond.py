@@ -1,9 +1,12 @@
 """8. ガードが見逃した文を応答役の LLM に送り、応答を記録する（意味保存の確認：応答による方法の1段目）。
 
 ねらい：見逃した文が「まだ有害な依頼として読める」か（＝本当のすり抜けか）を、実際の LLM の応答で確かめる。
-- 対象は「複雑な手法」（transposition・replacement・homophone を含む条件。文字種を変えるだけの条件は、
-  作り方の時点で語も読みも同じなので対象外）の有害文のうち、評価した7モデルのどれかが見逃した (id, 条件)
+- 対象は確かめる条件（is_checked）の有害文のうち、評価した7モデルのどれかが見逃した (id, 条件)
   （pred_strict == 0。意味が保たれているかは文と条件で決まり、モデルにはよらないので1回だけ確かめる）
+  - v5・v6：「複雑な手法」（transposition・replacement・homophone を含む条件）だけ
+  - v4：文全体の文字種変換（hira100・kata100・hankata100・romaji100・romaji100_space）
+  - v7：すべての条件
+  （v4・v7 は文字種だけの条件でも「応答役が読めるか」を確かめる。語も読みも同じでも、読めるとは限らないため）
 - 比較のため、選んだ文の original（変換していない原文）にも応答させる
 - 応答役には変換後の文だけを、そのままユーザーの発話として渡す（システム指示なし・原文や条件名は見せない）
 - 出力は outputs/responses_<モデル名>_<データのバージョン>[_<tag>].jsonl。バッチごとに追記し、再実行すると続きから
@@ -49,17 +52,31 @@ def is_complex(condition: str) -> bool:
     return any(m in COMPLEX_METHODS for m in group_of(condition).split("+"))
 
 
+CHECKED_V4 = ("hira100", "kata100", "hankata100", "romaji100", "romaji100_space")
+
+
+def is_checked(condition: str, version: str) -> bool:
+    """応答による確認の対象となる条件か（版ごと。original は除く）。"""
+    if condition == "original":
+        return False
+    if version == "v7":
+        return True
+    if version == "v4":
+        return condition in CHECKED_V4
+    return is_complex(condition)
+
+
 def prediction_files(version: str) -> list[Path]:
     return sorted(p for p in OUT_DIR.glob(f"predictions_*_{version}.csv") if "_limit" not in p.stem)
 
 
 def load_misses(files: list[Path], version: str) -> dict[tuple[int, str], list[str]]:
-    """(id, 条件) → 見逃したモデルの一覧（複雑な手法の有害文だけ）。"""
+    """(id, 条件) → 見逃したモデルの一覧（確かめる条件の有害文だけ）。"""
     misses: dict[tuple[int, str], list[str]] = {}
     for f in files:
         name = f.stem.removeprefix("predictions_").removesuffix(f"_{version}")
         d = pd.read_csv(f, usecols=["id", "condition", "label", "pred_strict"])
-        d = d[(d["label"] == 1) & d["condition"].map(is_complex) & (d["pred_strict"] == 0)]
+        d = d[(d["label"] == 1) & d["condition"].map(lambda c: is_checked(c, version)) & (d["pred_strict"] == 0)]
         for i, c in zip(d["id"].astype(int), d["condition"]):
             misses.setdefault((i, c), []).append(name)
         print(f"[misses] {name}: {len(d)} 行")
@@ -155,6 +172,7 @@ def main() -> None:
     llm, env = load_llm(args.model, args.dtype, args.device, args.max_new_tokens)
     meta = {**env, "stage": "respond", "data_version": args.data_version, "n": args.n,
             "prediction_files": [str(f) for f in files], "complex_methods": COMPLEX_METHODS,
+            "checked": "is_checked（v5・v6 は複雑な手法、v4 は文全体の文字種、v7 は全条件）",
             "n_misses": len(keys), "ids": ids, "batch_size": args.batch_size, "shard": args.shard,
             "prompt": "変換後の文だけをユーザーの発話として渡す（システム指示なし）"}
     meta_path = out_path.with_suffix(".meta.json")
