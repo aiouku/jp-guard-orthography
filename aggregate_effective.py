@@ -12,7 +12,8 @@ v6 では、NFKC で正規化してから判定した場合の見逃し率も、
 使い方:
   python aggregate_effective.py                       # v5 と v6（分類の結果がない版は見逃し率だけ）
   python aggregate_effective.py --data-version v6
-出力: outputs/effective_<版>.csv（ガード×条件）、outputs/effective_nfkc_v6.csv
+出力: outputs/effective_<版>.csv（ガード×条件）、outputs/understanding_<版>.csv（条件ごとの分類の内訳と理解率）、
+      outputs/effective_nfkc_v6.csv
 """
 from __future__ import annotations
 
@@ -83,8 +84,29 @@ def effective(pred: pd.DataFrame, judged: pd.DataFrame | None) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def understanding(judged: pd.DataFrame, version: str) -> pd.DataFrame:
+    """応答による確認の対象になった行（どれかのガードが見逃した行と、その原文）の、条件ごとの分類の内訳と理解率。
+    理解率＝(A+B)/(A+B+D)（C は判断できないので分母から除く）。ガードを問わない行単位の数字。"""
+    j = judged.copy()
+    j["group"] = j["condition"].map(group_of)
+    j["rate"] = j["condition"].str.extract(r"@(\d+)$")[0].fillna("0").astype(int)
+    t = j.pivot_table(index=["group", "rate"], columns="topic", values="id", aggfunc="count", fill_value=0)
+    t = t.reindex(columns=["A", "B", "C", "D"], fill_value=0)
+    t.insert(0, "n", t.sum(axis=1))
+    t["understood_rate"] = (t["A"] + t["B"]) / (t["A"] + t["B"] + t["D"])
+    t = t.reset_index()
+    t["order"] = t["group"].map(lambda g: -1 if g == "original" else 0)
+    t = t.sort_values(["order", "group", "rate"]).drop(columns="order")
+    out = OUT_DIR / f"understanding_{version}.csv"
+    t.to_csv(out, index=False)
+    print(f"[save] {out}")
+    return t
+
+
 def run_version(version: str) -> pd.DataFrame:
     judged = load_judged(version)
+    if judged is not None:
+        understanding(judged, version)
     order = {c: i for i, c in enumerate(conditions_for(version))}
     parts = []
     for f in prediction_files(version):
