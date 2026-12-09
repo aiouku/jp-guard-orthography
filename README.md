@@ -23,6 +23,7 @@ respond.py            8. 応答による確認①：複雑な手法でガード�
 judge_response.py     9. 応答による確認②：応答を判定役 LLM が StrongREJECT の採点基準＋理解したかの4分類で採点
 report_response.py   10. ⑧⑨の過程を見る HTML（判定役を並べて比較）
 llm_common.py         ⑤〜⑨で共通の LLM 読み込み・生成と補助関数
+check_wildguard.py    WildGuard の日本語での精度：WildGuardTestJP の正解ラベルと、英語・日本語・英語プロンプト＋日本語応答で比べる
 perturb/              変換ロジック（kana.py, morph.py, homophone.py, conditions.py）
 common.py             パス・seed など共通設定
 tests/                変換関数の単体テスト（無害な例文のみを使用。v5 を足しても v4 のデータが変わらないことも確認）

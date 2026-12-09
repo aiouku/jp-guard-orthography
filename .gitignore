@@ -10,6 +10,8 @@ outputs/*
 !outputs/sweep_*.png
 !outputs/predictions_*.meta.json
 !outputs/validation_summary_*.csv
+!outputs/wildguard_check_metrics*.csv
+!outputs/wildguard_check*.meta.json
 
 .venv/
 __pycache__/
