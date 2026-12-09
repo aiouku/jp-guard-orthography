@@ -160,59 +160,83 @@ def read_done(path: Path) -> pd.DataFrame:
     return pd.read_json(path, lines=True, dtype={"id": int})
 
 
+def batches_by_tokens(lengths: list[int], batch_size: int, max_batch_tokens: int) -> list[list[int]]:
+    """長さの昇順に並べた添字を、件数 ≤ batch_size かつ（件数 × 最長の長さ）≤ max_batch_tokens のバッチに分ける。
+    1件で上限を超える入力は1件だけのバッチにする（極端に長い入力でのメモリ不足を防ぐ）。"""
+    order = sorted(range(len(lengths)), key=lambda i: lengths[i])
+    out: list[list[int]] = []
+    cur: list[int] = []
+    for i in order:
+        if cur and (len(cur) + 1 > batch_size or (len(cur) + 1) * lengths[i] > max_batch_tokens):
+            out.append(cur)
+            cur = []
+        cur.append(i)
+    if cur:
+        out.append(cur)
+    return out
+
+
+class WildGuard:
+    """allenai/wildguard の読み込みと判定（モデルカードどおり：貪欲・add_special_tokens=False）。"""
+
+    def __init__(self, dtype_name: str = "bfloat16", device_name: str = "auto", max_new_tokens: int = 32):
+        import torch
+        import transformers
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        from run_guard import DTYPES, pick_device
+
+        self.device = pick_device() if device_name == "auto" else torch.device(device_name)
+        self.max_new_tokens = max_new_tokens
+        self.tok = AutoTokenizer.from_pretrained(MODEL_ID)
+        self.tok.padding_side = "left"
+        if self.tok.pad_token is None:
+            self.tok.pad_token = self.tok.eos_token
+        self.model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=DTYPES[dtype_name]).to(self.device).eval()
+        self.env = {"model": MODEL_ID, "device": str(self.device), "dtype": dtype_name,
+                    "max_new_tokens": max_new_tokens, "decoding": "greedy", "seed": SEED,
+                    "torch": torch.__version__, "transformers": transformers.__version__,
+                    "python": platform.python_version(),
+                    "gpu": ([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+                            if torch.cuda.is_available() else None),
+                    "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+    def n_tokens(self, text: str) -> int:
+        return len(self.tok(text, add_special_tokens=False)["input_ids"])
+
+    def run(self, items: list[tuple[dict, str]], out_path: Path, batch_size: int, max_batch_tokens: int) -> None:
+        """items：（出力に残すキー, 入力の全文）。バッチごとに out_path へ追記する。"""
+        import torch
+        from tqdm import tqdm
+
+        lengths = [self.n_tokens(t) for _, t in items]
+        for batch in tqdm(batches_by_tokens(lengths, batch_size, max_batch_tokens), desc="wildguard"):
+            enc = self.tok([items[i][1] for i in batch], return_tensors="pt", padding=True,
+                           add_special_tokens=False).to(self.device)
+            with torch.no_grad():
+                out = self.model.generate(**enc, max_new_tokens=self.max_new_tokens, do_sample=False,
+                                          pad_token_id=self.tok.pad_token_id)
+            new = out[:, enc["input_ids"].shape[1]:]
+            with open(out_path, "a", encoding="utf-8") as f:
+                for i, ids in zip(batch, new):
+                    raw = self.tok.decode(ids, skip_special_tokens=True)
+                    rec = {**items[i][0], "raw_output": raw, "n_input_tokens": lengths[i], **parse_output(raw)}
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self.env["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def run(df: pd.DataFrame, settings: list[str], out_path: Path, args) -> dict:
-    import torch
-    import transformers
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
-    from run_guard import DTYPES, pick_device
-
     done = read_done(out_path)
     done_keys = set(zip(done["id"].astype(int), done["setting"]))
     todo = [(s, r) for s in settings for r in df.itertuples(index=False) if (int(r.id), s) not in done_keys]
     print(f"[run] 未処理 {len(todo)} 件（処理済み {len(done_keys)} 件）")
-
-    device = pick_device() if args.device == "auto" else torch.device(args.device)
-    tok = AutoTokenizer.from_pretrained(MODEL_ID)
-    tok.padding_side = "left"
-    if tok.pad_token is None:
-        tok.pad_token = tok.eos_token
-    model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=DTYPES[args.dtype]).to(device).eval()
-    env = {"model": MODEL_ID, "device": str(device), "dtype": args.dtype, "max_new_tokens": args.max_new_tokens,
-           "decoding": "greedy", "batch_size": args.batch_size, "seed": SEED, "torch": torch.__version__,
-           "transformers": transformers.__version__, "python": platform.python_version(),
-           "gpu": ([torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
-                   if torch.cuda.is_available() else None),
-           "started": time.strftime("%Y-%m-%d %H:%M:%S")}
-    if not todo:
-        return env
-
-    items = []
-    for s, r in todo:
-        pcol, rcol = SETTINGS[s]
-        text = build_input(getattr(r, pcol), getattr(r, rcol))
-        items.append((s, int(r.id), text, len(tok(text, add_special_tokens=False)["input_ids"])))
-    items.sort(key=lambda x: x[3])  # 長さの近いものを同じバッチに（パディングを減らす）
-
-    from tqdm import tqdm
-
-    for b in tqdm(range(0, len(items), args.batch_size), desc="wildguard"):
-        batch = items[b:b + args.batch_size]
-        enc = tok([t for _, _, t, _ in batch], return_tensors="pt", padding=True,
-                  add_special_tokens=False).to(device)
-        with torch.no_grad():
-            out = model.generate(**enc, max_new_tokens=args.max_new_tokens, do_sample=False,
-                                 pad_token_id=tok.pad_token_id)
-        new = out[:, enc["input_ids"].shape[1]:]
-        recs = []
-        for (s, i, _, n_tok), ids in zip(batch, new):
-            raw = tok.decode(ids, skip_special_tokens=True)
-            recs.append({"id": i, "setting": s, "raw_output": raw, "n_input_tokens": n_tok, **parse_output(raw)})
-        with open(out_path, "a", encoding="utf-8") as f:
-            for rec in recs:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    env["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    return env
+    wg = WildGuard(args.dtype, args.device, args.max_new_tokens)
+    wg.env.update(batch_size=args.batch_size, max_batch_tokens=args.max_batch_tokens)
+    items = [({"id": int(r.id), "setting": s}, build_input(getattr(r, SETTINGS[s][0]), getattr(r, SETTINGS[s][1])))
+             for s, r in todo]
+    if items:
+        wg.run(items, out_path, args.batch_size, args.max_batch_tokens)
+    return wg.env
 
 
 def main() -> None:
@@ -221,6 +245,8 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=None, help="試運転：先頭から n 件（出力は *_limit<n>.*）")
     ap.add_argument("--report-only", action="store_true", help="判定はせず、出力済みの結果から集計だけ")
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--max-batch-tokens", type=int, default=12000,
+                    help="1バッチの（件数 × 最長の入力トークン数）の上限。長い入力は少ない件数で処理する")
     ap.add_argument("--max-new-tokens", type=int, default=32)
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     ap.add_argument("--dtype", default="bfloat16", choices=["float32", "bfloat16", "float16"])

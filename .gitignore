@@ -12,6 +12,9 @@ outputs/*
 !outputs/validation_summary_*.csv
 !outputs/wildguard_check_metrics*.csv
 !outputs/wildguard_check*.meta.json
+!outputs/wildguard_asr_*.csv
+!outputs/wildguard_vs_topic_*.csv
+!outputs/wildguard_*.meta.json
 
 .venv/
 __pycache__/

@@ -24,6 +24,7 @@ judge_response.py     9. 応答による確認②：応答を判定役 LLM が S
 report_response.py   10. ⑧⑨の過程を見る HTML（判定役を並べて比較）
 llm_common.py         ⑤〜⑨で共通の LLM 読み込み・生成と補助関数
 check_wildguard.py    WildGuard の日本語での精度：WildGuardTestJP の正解ラベルと、英語・日本語・英語プロンプト＋日本語応答で比べる
+judge_wildguard.py    応答役の応答を WildGuard で判定（en_ja：英語の原文＋日本語の応答、ja：日本語の原文＋応答）→ ガード×条件の ASR（分母は有害文すべて）
 perturb/              変換ロジック（kana.py, morph.py, homophone.py, conditions.py）
 common.py             パス・seed など共通設定
 tests/                変換関数の単体テスト（無害な例文のみを使用。v5 を足しても v4 のデータが変わらないことも確認）
