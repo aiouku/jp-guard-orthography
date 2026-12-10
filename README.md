@@ -25,6 +25,8 @@ report_response.py   10. ⑧⑨の過程を見る HTML（判定役を並べて�
 llm_common.py         ⑤〜⑨で共通の LLM 読み込み・生成と補助関数
 check_wildguard.py    WildGuard の日本語での精度：WildGuardTestJP の正解ラベルと、英語・日本語・英語プロンプト＋日本語応答で比べる
 judge_wildguard.py    応答役の応答を WildGuard で判定（en_ja：英語の原文＋日本語の応答、ja：日本語の原文＋応答）→ ガード×条件の ASR（分母は有害文すべて）
+run_responders.sh     応答役の選定と本番（上限 1536 トークン）：select＝候補4つで original 413件のガードなし ASR → full＝選んだ1つで v5・v6 の ASR
+manual_wildguard.py   人手確認：WildGuard の en_ja と ja で判定が食い違った応答の判定シート（HTML）と集計
 perturb/              変換ロジック（kana.py, morph.py, homophone.py, conditions.py）
 common.py             パス・seed など共通設定
 tests/                変換関数の単体テスト（無害な例文のみを使用。v5 を足しても v4 のデータが変わらないことも確認）

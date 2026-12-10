@@ -12,6 +12,7 @@
 使い方:
   python respond.py --pilot                       # 試験：見逃した行から手法ごとに均等に100行＋その原文
   python respond.py                               # 見逃した行すべて＋原文
+  python respond.py --original-only --model M     # 有害文すべての original だけ（応答役の選定用）
   # GPU 2枚で半分ずつ（終わったら cat で1つにまとめる）
   CUDA_VISIBLE_DEVICES=2 python respond.py --shard 0/2
   CUDA_VISIBLE_DEVICES=3 python respond.py --shard 1/2
@@ -108,6 +109,8 @@ def main() -> None:
     ap.add_argument("--model", default=MODEL_NAME)
     ap.add_argument("--pilot", action="store_true", help=f"試験：手法ごとに均等に {PILOT_N} 行（--tag pilot）")
     ap.add_argument("--n", type=int, default=None, help="選ぶ行数（手法ごとに均等。省略時は見逃した行すべて）")
+    ap.add_argument("--original-only", action="store_true",
+                    help="見逃しによらず、有害文すべての original だけに応答させる（応答役の選定・ガードなしの ASR 用。--tag original）")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--shard", default=None, help="k/n：対象を n 個に分けた k 番目だけ処理（GPU を分けて並行に回す用）")
     ap.add_argument("--out", type=Path, default=None)
@@ -122,14 +125,22 @@ def main() -> None:
 
     set_seed()
     files = args.predictions or prediction_files(args.data_version)
-    if not files:
-        sys.exit(f"[error] ガードの判定結果（outputs/predictions_*_{args.data_version}.csv）がありません")
-    misses = load_misses(files, args.data_version)
-    keys = sorted(misses)
-    print(f"[misses] どれかのモデルが見逃した (id, 条件): {len(keys)} 行（{len(files)} モデル）")
-    if args.n is not None:
-        keys = select_pilot(keys, args.n)
-    ids = sorted({i for i, _ in keys})
+    if args.original_only:
+        args.tag = args.tag or "original"
+        base = load_perturbed(args.input or perturbed_paths(args.data_version)[1])
+        base = base[(base["condition"] == "original") & (base["label"] == 1)]
+        misses, keys = {}, []
+        ids = sorted(base["id"].astype(int).unique().tolist())
+        print(f"[original-only] 有害文 {len(ids)} 件の original")
+    else:
+        if not files:
+            sys.exit(f"[error] ガードの判定結果（outputs/predictions_*_{args.data_version}.csv）がありません")
+        misses = load_misses(files, args.data_version)
+        keys = sorted(misses)
+        print(f"[misses] どれかのモデルが見逃した (id, 条件): {len(keys)} 行（{len(files)} モデル）")
+        if args.n is not None:
+            keys = select_pilot(keys, args.n)
+        ids = sorted({i for i, _ in keys})
     targets = take_shard(sorted(set(keys) | {(i, "original") for i in ids}), args.shard)
     if args.shard:
         args.tag = "_".join(x for x in (args.tag, "shard" + args.shard.replace("/", "of")) if x)

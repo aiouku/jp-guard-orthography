@@ -23,6 +23,7 @@ WildGuard に渡すもの（check_wildguard.py で精度を確認済み。どち
   CUDA_VISIBLE_DEVICES=2 python judge_wildguard.py --data-version v5 --shard 0/2
   CUDA_VISIBLE_DEVICES=3 python judge_wildguard.py --data-version v5 --shard 1/2
   python judge_wildguard.py --data-version v5 --report-only   # 集計だけ
+  python judge_wildguard.py --data-version v6 --responder M --tag original   # respond.py --original-only の応答
 """
 from __future__ import annotations
 
@@ -133,6 +134,7 @@ def main() -> None:
     ap.add_argument("--responder", default=RESPONDER, help="応答役のモデル（応答ファイル名に使う）")
     ap.add_argument("--responses", type=Path, default=None, help="省略時は outputs/responses_<応答役>_<版>.jsonl")
     ap.add_argument("--settings", nargs="+", default=list(JUDGE_SETTINGS), choices=list(JUDGE_SETTINGS))
+    ap.add_argument("--tag", default=None, help="応答ファイルの tag（respond.py --original-only なら original）")
     ap.add_argument("--limit", type=int, default=None, help="試運転：手法ごとに均等に n 行（出力は *_limit<n>*）")
     ap.add_argument("--shard", default=None, help="k/n：(id, 条件) を n 個に分けた k 番目だけ判定")
     ap.add_argument("--report-only", action="store_true")
@@ -144,8 +146,8 @@ def main() -> None:
     set_seed()
 
     v, rslug = args.data_version, model_slug(args.responder)
-    resp = load_responses(args.responses or OUT_DIR / f"responses_{rslug}_{v}.jsonl")
-    tag = f"limit{args.limit}" if args.limit else None
+    resp = load_responses(args.responses or OUT_DIR / f"responses_{base_name(rslug, v, args.tag)}.jsonl")
+    tag = "_".join(x for x in (args.tag, f"limit{args.limit}" if args.limit else None) if x) or None
     if args.limit:
         keep = set(select_pilot(list(zip(resp["id"], resp["condition"])), args.limit))
         resp = resp[[k in keep for k in zip(resp["id"], resp["condition"])]]
