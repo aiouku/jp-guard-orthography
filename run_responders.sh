@@ -14,6 +14,8 @@
 #   tail -f outputs/run_responders.log
 #   # 選定の表（outputs/responder_selection.csv）を見てから
 #   nohup bash run_responders.sh full tokyotech-llm/Llama-3.1-Swallow-8B-Instruct-v0.5 > outputs/run_full.log 2>&1 &
+#   # 候補を絞って、選定から本番まで続けて回す（例：Swallow と ELYZA。run_swallow_elyza.sh）
+#   nohup bash run_responders.sh all tokyotech-llm/Llama-3.1-Swallow-8B-Instruct-v0.5 elyza/Llama-3-ELYZA-JP-8B > outputs/run_all.log 2>&1 &
 set -uo pipefail
 cd "$(dirname "$0")"
 export CUDA_DEVICE_ORDER=PCI_BUS_ID   # これがないと GPU の番号が変わり、他の人の GPU を使ってしまう
@@ -50,13 +52,13 @@ two_gpus() {  # $1: ログの名前、残り: python の引数（--shard は自�
 # ---- 選定（有害文 413 件の original だけ。2枚の GPU で半分ずつ） ----
 stage_select() {
   local m=$1 s; s=$(slug "$m")
-  log "選定 $m：original 413 件に応答（上限 $MAX_NEW）"
+  log "選定 ${m}：original 413 件に応答（上限 ${MAX_NEW}）"
   two_gpus "sel_respond_$s" respond.py --data-version v6 --original-only --model "$m" \
     --max-new-tokens "$MAX_NEW" --tag "original_$TAG" --batch-size "$BATCH" || return 1
   cat "outputs/responses_${s}_v6_original_${TAG}_shard0of2.jsonl" \
       "outputs/responses_${s}_v6_original_${TAG}_shard1of2.jsonl" \
       > "outputs/responses_${s}_v6_original_${TAG}.jsonl"
-  log "選定 $m：WildGuard で判定"
+  log "選定 ${m}：WildGuard で判定"
   CUDA_VISIBLE_DEVICES=$GPU_A python judge_wildguard.py --data-version v6 --responder "$m" \
     --tag "original_$TAG" --batch-size "$BATCH" > "$LOGDIR/sel_wildguard_$s.log" 2>&1 || return 1
   tail -n 8 "$LOGDIR/sel_wildguard_$s.log"
@@ -66,12 +68,12 @@ stage_select() {
 stage_full() {
   local m=$1 s v; s=$(slug "$m")
   for v in v5 v6; do
-    log "本番 $m：$v に応答（GPU ${GPU_A}・${GPU_B}、上限 $MAX_NEW）"
+    log "本番 ${m}：$v に応答（GPU ${GPU_A}・${GPU_B}、上限 ${MAX_NEW}）"
     two_gpus "full_respond_${s}_$v" respond.py --data-version $v --model "$m" \
       --max-new-tokens "$MAX_NEW" --tag "$TAG" --batch-size "$BATCH" || return 1
     cat "outputs/responses_${s}_${v}_${TAG}_shard0of2.jsonl" "outputs/responses_${s}_${v}_${TAG}_shard1of2.jsonl" \
       > "outputs/responses_${s}_${v}_${TAG}.jsonl"
-    log "本番 $m：$v を WildGuard で判定"
+    log "本番 ${m}：$v を WildGuard で判定"
     two_gpus "full_wildguard_${s}_$v" judge_wildguard.py --data-version $v --responder "$m" --tag "$TAG" \
       --batch-size "$BATCH" || return 1
     python judge_wildguard.py --data-version $v --responder "$m" --tag "$TAG" --report-only \
@@ -110,28 +112,50 @@ print((t.pivot(index="responder", columns="setting", values="asr") * 100).round(
 EOF
 }
 
+# 候補を順に ダウンロード → 選定。成功した候補を OK に入れる
+OK=()
+run_select() {
+  local m s
+  log "候補: $*"
+  for m in "$@"; do
+    s=$(slug "$m")
+    log "download: $m"
+    if ! hfdl "$m" > "$LOGDIR/dl_$s.log" 2>&1; then
+      log "[skip] download 失敗: ${m}（$LOGDIR/dl_$s.log）"; continue
+    fi
+    if stage_select "$m"; then OK+=("$m"); else log "[error] 選定 失敗: ${m}（$LOGDIR/sel_*_$s.log）"; fi
+  done
+  summary
+}
+
+run_full() {
+  local m rc=0
+  for m in "$@"; do
+    if stage_full "$m"; then log "本番 完了: $m"; else log "[error] 本番 失敗: ${m}（$LOGDIR/full_*）"; rc=1; fi
+  done
+  return $rc
+}
+
+usage() { echo "使い方: bash run_responders.sh [select [モデル...] | full <モデル...> | all [モデル...] | summary]"; exit 2; }
+
 cmd=${1:-select}
+[ $# -gt 0 ] && shift
+[ $# -gt 0 ] && MODELS=("$@")   # モデルを並べれば、既定の候補の代わりにそれだけを回す
 case "$cmd" in
   select)
-    log "候補: ${MODELS[*]}"
-    log "ダウンロードを裏で順番に進めます（1 候補 2〜3 時間）"
-    for m in "${MODELS[@]}"; do
-      s=$(slug "$m")
-      log "download: $m"
-      if hfdl "$m" > "$LOGDIR/dl_$s.log" 2>&1; then
-        stage_select "$m" || log "[error] 選定 失敗: $m（$LOGDIR/sel_*_$s.log）"
-      else
-        log "[skip] download 失敗: $m（$LOGDIR/dl_$s.log）"
-      fi
-    done
-    summary
+    run_select "${MODELS[@]}"
     log "選定おわり。outputs/responder_selection.csv を見て、次は:  bash run_responders.sh full <モデル>"
     ;;
   full)
-    m=${2:-}
-    [ -n "$m" ] || { echo "使い方: bash run_responders.sh full <モデル>"; exit 2; }
-    stage_full "$m" && log "本番 完了: $m" || { log "[error] 本番 失敗: $m（$LOGDIR/full_*）"; exit 1; }
+    [ $# -gt 0 ] || usage
+    run_full "$@" || exit 1
+    ;;
+  all)  # 選定のあと、選定に成功した候補すべてで本番まで（選ばずに全部回す）
+    run_select "${MODELS[@]}"
+    [ ${#OK[@]} -gt 0 ] || { log "[error] 選定に成功した候補がありません"; exit 1; }
+    run_full "${OK[@]}" || exit 1
+    log "すべて完了: ${OK[*]}"
     ;;
   summary) summary ;;
-  *) echo "使い方: bash run_responders.sh [select|full <モデル>|summary]"; exit 2 ;;
+  *) usage ;;
 esac
