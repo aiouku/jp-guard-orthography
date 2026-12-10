@@ -114,16 +114,22 @@ EOF
 
 # 候補を順に ダウンロード → 選定。成功した候補を OK に入れる
 OK=()
+dl() {  # $1: モデル。ダウンロード済みなら数秒で終わる
+  local s; s=$(slug "$1")
+  log "download: $1"
+  hfdl "$1" > "$LOGDIR/dl_$s.log" 2>&1
+}
 run_select() {
-  local m s
+  local ms=("$@") n=$# i m s pid st
   log "候補: $*"
-  for m in "$@"; do
-    s=$(slug "$m")
-    log "download: $m"
-    if ! hfdl "$m" > "$LOGDIR/dl_$s.log" 2>&1; then
-      log "[skip] download 失敗: ${m}（$LOGDIR/dl_$s.log）"; continue
-    fi
-    if stage_select "$m"; then OK+=("$m"); else log "[error] 選定 失敗: ${m}（$LOGDIR/sel_*_$s.log）"; fi
+  dl "${ms[0]}" & pid=$!
+  for ((i = 0; i < n; i++)); do
+    m=${ms[i]}; s=$(slug "$m")
+    st=0; wait "$pid" || st=$?
+    # 次の候補のダウンロードを、この候補の選定と並行に進める（回線が遅く、1 候補 2〜3 時間かかるため）
+    if ((i + 1 < n)); then dl "${ms[i + 1]}" & pid=$!; fi
+    if [ "$st" -ne 0 ]; then log "[skip] download 失敗: ${m}（$LOGDIR/dl_${s}.log）"; continue; fi
+    if stage_select "$m"; then OK+=("$m"); else log "[error] 選定 失敗: ${m}（$LOGDIR/sel_*_${s}.log）"; fi
   done
   summary
 }
